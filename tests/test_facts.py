@@ -26,7 +26,6 @@ def kinds(facts, *wanted):
 ############################################## idioms 
 
 @pytest.fixture(scope="module")
-@pytest.fixture(scope="module")
 def idioms():
     prog = Program(FIXTURES, ("idioms.c",))
     fx = FactExtractor(prog)
@@ -35,6 +34,7 @@ def idioms():
         f = prog.get(name)
         assert f is not None, f"no function {name!r} in idioms.c"
         return fx.facts(f)
+    return facts_of 
 
 
 
