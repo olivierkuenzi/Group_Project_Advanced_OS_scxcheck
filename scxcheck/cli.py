@@ -122,6 +122,74 @@ def cmd_contexts(a: argparse.Namespace) -> int:
             print(f"  {ctx:11} holds {held:22} via {', '.join(via)}")
     return 0
 
+def _held(h) -> str:
+    return "{" + ", ".join(c if n == 1 else f"{c}x{n}" for c, n in h) + "}"
+
+
+def _path_lines(s, steps) -> list[str]:
+    """Readable lines for Result.path(): each branch with its source line.
+
+    The line is read from the original sources (kernel/src) here, not through
+    invariants/helpers.py, so that `locks` only needs the dataflow (pipeline step 4).
+    """
+    lines: dict[str, list[str]] = {}
+
+    def source_line(loc) -> str:
+        if loc.file not in lines:
+            path = Path(s.src) / Path(loc.file).name
+            lines[loc.file] = path.read_text().splitlines() if path.exists() else []
+        text = lines[loc.file]
+        return text[loc.line - 1] if 0 < loc.line <= len(text) else ""
+
+    out = []
+    last = None
+    for kind, fn, loc, *rest in steps:
+        # one source line can hold several conditions after macro expansion
+        # (BUG_ON, lockdep_assert_held ...): show it once
+        key = (kind, fn, loc.file if loc else None, loc.line if loc else None, tuple(rest))
+        if key == last:
+            continue
+        last = key
+        if kind == "call":
+            out.append(f"call  {fn}  ({loc.short})")
+        elif kind == "gap":
+            out.append(f"...   (part of the path in {fn} was merged by the state cap)")
+        else:
+            out.append(f"{rest[0]:5} {loc.short:20} {source_line(loc).strip()}")
+    return out or ["(no branch on the way)"]
+
+
+def cmd_locks(a: argparse.Namespace) -> int:
+    """Locksets at the facts of the functions reached from a kfunc."""
+    from .session import Session
+
+    s = Session(a.src, a.pre)
+    s.locksets.record_paths = a.path
+    r = s.analyze(a.kfunc, a.contexts)
+    la = s.locksets
+    fns = a.functions or sorted({fn for fn, _ in r.seen})
+    for fn in fns:
+        m = la.model(fn)
+        rows = []
+        for idx, f in enumerate(m.facts):
+            if (fn, idx) not in r.seen or (a.kinds and f.kind not in a.kinds):
+                continue
+            states = sorted({(c, _held(h)) for c, h in r.states_at(fn, idx)})
+            rows.append(f"  {f.loc.short:22} {f.kind:11} {f.target:32} " + "  ".join(f"{c}:{h}" for c, h in states))
+            if a.path:
+                for c, h in sorted(r.states_at(fn, idx), key=repr):
+                    rows.append(f"      path [{c}] {_held(h)}:")
+                    rows += ["        " + line for line in _path_lines(s, r.path(fn, idx, c, h))]
+        if rows:
+            print(f"== {fn}")
+            print("\n".join(rows))
+    for ctx, exits in sorted(r.exits.items()):
+        print(f"exit [{ctx}]: " + " | ".join(sorted(_held(h) for _, h in exits)))
+    for an in r.anomalies:
+        print(f"ANOMALY {an.loc} in {an.fn} [{an.ctx}]: {an.what}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     
     p = argparse.ArgumentParser(prog="scxcheck", description=__doc__, epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -160,6 +228,16 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("kfuncs", nargs="*", help="kfunc names (default: all 59)")
     s.set_defaults(fn=cmd_contexts)
 
+
+    s = sub.add_parser("locks", help="locks held at each fact reached from a kfunc")
+    s.add_argument("--src", default=DEFAULT_SRC)
+    s.add_argument("--pre", default=DEFAULT_PRE)
+    s.add_argument("--contexts", nargs="*", help="only these contexts (default: all the kfunc's)")
+    s.add_argument("--kinds", nargs="*", help="only these fact kinds (read write addr assert_held icall)")
+    s.add_argument("--functions", nargs="*", help="only these functions")
+    s.add_argument("--path", action="store_true", help="also print one example path (branches taken) per lockset")
+    s.add_argument("kfunc")
+    s.set_defaults(fn=cmd_locks)
 
     a = p.parse_args(argv)
     return a.fn(a)
