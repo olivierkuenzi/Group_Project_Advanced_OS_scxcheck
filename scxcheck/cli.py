@@ -11,11 +11,12 @@ DEFAULT_SRC = ROOT / "kernel" / "src"
 DEFAULT_PRE = ROOT / "kernel" / "preprocessed"
 EXAMPLES = """\
 examples:
-python -m scxcheck parse-check                check that the .i files parse cleanly
-python -m scxcheck inventory                  list the 59 kfuncs (writes out/kfuncs.md)
-python -m scxcheck facts destroy_dsq          locks, reads and writes in one function
+python -m scxcheck parse-check                              check that the .i files parse cleanly
+python -m scxcheck inventory                                list the 59 kfuncs (writes out/kfuncs.md)
+python -m scxcheck facts destroy_dsq                        locks, reads and writes in one function
 python -m scxcheck facts destroy_dsq --kinds lock unlock write
-
+python -m scxcheck callgraph scx_bpf_destroy_dsq
+python -m scxcheck callgraph scx_bpf_destroy_dsq --dot > destroy.dot
 """
 
 def cmd_parse_check(a: argparse.Namespace) -> int:
@@ -86,6 +87,18 @@ def cmd_facts(a: argparse.Namespace) -> int:
             print("  " + str(fact))
     return rc
 
+def cmd_callgraph(a: argparse.Namespace) -> int:
+    from .callgraph import build_callgraph
+
+    prog, fx = _program(a)
+    g = build_callgraph(prog, fx, a.kfunc)
+    if a.dot:
+        print(g.dot())
+    else:
+        print(g.tree(max_depth=a.depth, show_boundary=a.boundary))
+        print(f"\n{len(g.functions)} functions reached, max depth {max(g.depth.values())}")
+    return 0
+
 def main(argv: list[str] | None = None) -> int:
     
     p = argparse.ArgumentParser(prog="scxcheck", description=__doc__, epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -109,6 +122,14 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--calls", action="store_true", help="also list plain calls")
     s.add_argument("functions", nargs="+", help="one or more function names")
     s.set_defaults(fn=cmd_facts)
+    ## creating a callgraph, using command callgraph
+    s = sub.add_parser("callgraph", help="the call tree of a kfunc, followed recursively")
+    s.add_argument("--pre", default=DEFAULT_PRE, help="folder with the .i files (default: kernel/preprocessed)")
+    s.add_argument("--depth", type=int, default=99, help="only show this many levels")
+    s.add_argument("--boundary", action="store_true", help="also show calls we do not follow (library code)")
+    s.add_argument("--dot", action="store_true", help="print Graphviz instead of a tree")
+    s.add_argument("kfunc", help="the function to start from, usually a kfunc")
+    s.set_defaults(fn=cmd_callgraph)
 
 
     a = p.parse_args(argv)
