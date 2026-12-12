@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["scxcheck"]
+
+[project]
+name = "scxcheck"
+version = "0.1.0"
+description = "static analysis of sched_ext kfuncs"
+requires-python = ">=3.10"
+dependencies = ["libclang==18.1.1"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
