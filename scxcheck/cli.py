@@ -12,6 +12,8 @@ DEFAULT_PRE = ROOT / "kernel" / "preprocessed"
 EXAMPLES = """\
 examples:
   python -m scxcheck parse-check            check that the .i files parse cleanly
+python -m scxcheck inventory              list the 59 kfuncs (writes out/kfuncs.md)
+
 """
 
 def cmd_parse_check(a: argparse.Namespace) -> int:
@@ -35,6 +37,26 @@ def cmd_parse_check(a: argparse.Namespace) -> int:
             print(f"    ignored: {loc}: {msg[:110]}")
     return rc
 
+def cmd_inventory(a: argparse.Namespace) -> int:
+    """
+    Create an inventory of kfuncs and create the out/kfuncs.md file
+    """
+    from .inventory import build_inventory, format_table
+
+    inv = build_inventory(a.src, a.config)
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "kfuncs.json").write_text(inv.to_json())
+    (out / "kfuncs.md").write_text(format_table(inv) + "\n")
+    n_entries = sum(len(v) for v in inv.sets.values())
+    print(f"{len(inv.kfuncs)} kfuncs ({n_entries} set entries) in {len(inv.sets)} sets")
+    for s, names in inv.sets.items():
+        print(f"  {s:34} {len(names):3}  registered for {', '.join(inv.registrations.get(s, []))}")
+    if inv.disabled:
+        print("compiled out by .config:", ", ".join(f"{e.name} ({e.config_condition})" for e in inv.disabled))
+    print(f"wrote {out/'kfuncs.json'} and {out/'kfuncs.md'}")
+    return 0
+
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -47,6 +69,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--show", type=int, default=0, help="also list N ignored errors")
     s.add_argument("files", nargs="*", default=["build_policy.i", "core.i"], help=".i files to parse (default: both)")
     s.set_defaults(fn=cmd_parse_check)
+    ## creating inventory, using command inventory
+    s = sub.add_parser("inventory", help="list all sched_ext kfuncs, their flags and where they may be called from")
+    s.add_argument("--src", default=DEFAULT_SRC, help="folder with ext.c and ext_idle.c (default: kernel/src)")
+    s.add_argument("--config", default=DEFAULT_PRE / "kernel.config", help="kernel .config used for #ifdef (default: kernel/preprocessed/kernel.config)")
+    s.add_argument("--out", default=ROOT / "out", help="where to write kfuncs.json and kfuncs.md (default: out/)")
+    s.set_defaults(fn=cmd_inventory)
 
     a = p.parse_args(argv)
     return a.fn(a)
