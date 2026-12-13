@@ -123,6 +123,7 @@ def cmd_contexts(a: argparse.Namespace) -> int:
     return 0
 
 def main(argv: list[str] | None = None) -> int:
+    from .facts import FACT_KINDS
     
     p = argparse.ArgumentParser(prog="scxcheck", description=__doc__, epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -141,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
     ## extracting facts from kfuncs, using command facts
     s = sub.add_parser("facts", help="list the facts of functions: locks, field reads/writes, calls")
     s.add_argument("--pre", default=DEFAULT_PRE, help="folder with the .i files (default: kernel/preprocessed)")
-    s.add_argument("--kinds", nargs="*", help="only these fact kinds (read write addr lock unlock guard assert_held ...)")
+    s.add_argument("--kinds", nargs="*", choices=FACT_KINDS, metavar="KIND",help=f"only these fact kinds: {', '.join(FACT_KINDS)}")    
     s.add_argument("--calls", action="store_true", help="also list plain calls")
     s.add_argument("functions", nargs="+", help="one or more function names")
     s.set_defaults(fn=cmd_facts)

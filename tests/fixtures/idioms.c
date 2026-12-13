@@ -78,6 +78,16 @@ void asserted(struct task *p)
 	do { (void)(!(lock_is_held(&(&p->pi_lock)->dep_map) != 0)); } while (0);
 }
 
+/* lockdep_assert_held(&p->pi_lock) as it expands in Linux v7.1: the check above,
+ * then (void)(&l), a lock-context annotation that compiles to nothing */
+void asserted_v71(struct task *p)
+{
+	do {
+		do { (void)(!(lock_is_held(&(&p->pi_lock)->dep_map) != 0)); } while (0);
+		do { (void)(&p->pi_lock); } while (0);
+	} while (0);
+}
+
 /* rcu_read_lock(); lock through a local pointer and a global */
 void indirect_lock(struct dsq *d)
 {

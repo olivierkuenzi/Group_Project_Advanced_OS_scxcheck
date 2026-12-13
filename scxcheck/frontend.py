@@ -21,13 +21,25 @@ from pathlib import Path
 
 import clang.cindex as ci
 
+
+
 # newest candidate first
 LIBCLANG_CANDIDATES = [
-    "/opt/homebrew/opt/llvm/lib/libclang.dylib",
+    "/opt/homebrew/opt/llvm/lib/libclang.dylib",  # Homebrew on Apple Silicon
+    "/usr/local/opt/llvm/lib/libclang.dylib",  # Homebrew on an Intel Mac
     "/Library/Developer/CommandLineTools/usr/lib/libclang.dylib",
     "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/libclang.dylib",
-    *[f"/usr/lib/llvm-{v}/lib/libclang.so.1" for v in range(22, 18, -1)],
+    "C:/Program Files/LLVM/bin/libclang.dll",  # LLVM installer on Windows (not tested!!!!)
+    # Linux: libclang-<v>-dev gives libclang.so.1, but Ubuntu's libclang1-<v> package
+    # only installs libclang-<v>.so.1, so we look for both names.
+    *[p for v in range(22, 18, -1)
+      for p in (f"/usr/lib/llvm-{v}/lib/libclang.so.1", f"/usr/lib/llvm-{v}/lib/libclang-{v}.so.1")],
 ]
+# A tiny piece of C that the v7.1 kernel headers need: __typeof_unqual__
+# clang 21 wrote the .i files with it; libclang 18 (the pip wheel) does not know it.
+# We test what libclang can do instead of reading its version number, because
+# Apple numbers its clang versions differently from LLVM.
+FEATURE_PROBE = "typedef int probe_t; __typeof_unqual__(const probe_t) probe_x;"
 
 PARSE_ARGS = ["-x", "c", "-std=gnu11", "--target=aarch64-linux-gnu", "-ferror-limit=0", "-w"]
 
@@ -35,11 +47,21 @@ PARSE_ARGS = ["-x", "c", "-std=gnu11", "--target=aarch64-linux-gnu", "-ferror-li
 ANALYZED_FILES = re.compile(r"(^|/)kernel/sched/[^/]+$|(^|/)include/linux/sched/ext\.h$")
 
 _configured = False
+_probe_error: str | None = None  # first error of FEATURE_PROBE, None if libclang is fine
+
+
+def probe_errors(source: str = FEATURE_PROBE) -> list[str]:
+    """Parse a small piece of C in memory and return its errors."""
+    tu = ci.Index.create().parse(
+        "probe.c", args=["-x", "c", "-std=gnu11"], unsaved_files=[("probe.c", source)]
+    )
+    return [d.spelling for d in tu.diagnostics if d.severity >= ci.Diagnostic.Error]
 
 def configure_libclang() -> str:
-    """ Pick the libclang version to use, $LIBCLANG overrides.
+    """ Pick the libclang version to use, $LIBCLANG overrides. We also check that this libclang can read the kernel's .i
+    files. If it can't, we stop with one clear message
     """
-    global _configured
+    global _configured, _probe_error
     path = os.environ.get("LIBCLANG") or next(
         (p for p in LIBCLANG_CANDIDATES if Path(p).exists()), None
     )
@@ -47,6 +69,15 @@ def configure_libclang() -> str:
         if path:
             ci.Config.set_library_file(path)
         _configured = True
+        errors = probe_errors()
+        _probe_error = errors[0] if errors else None
+    if _probe_error:
+        raise LibclangError(
+            f"libclang ({path or 'the pip libclang wheel'}) is too old for the kernel's .i files: "
+            f"it does not understand __typeof_unqual__ ({_probe_error}). "
+            "Install clang/libclang 19 or newer, then set LIBCLANG=/path/to/libclang "
+            "(.dylib on macOS, libclang-<version>.so.1 on Ubuntu)."
+        )
     return path or "<python libclang wheel>"
 
 class LineMap:
@@ -88,6 +119,9 @@ class SrcLoc:
 class ParseError(RuntimeError):
     pass
 
+class LibclangError(ParseError):
+    """The libclang we found can't read the kernel's .i files."""
+    
 class TU:
     """ The translation unit. One TU represents one parsed .i file. 
     Creating a TU parses the corresponding .ifile with libclang, stops with ParseError if there is an error inside the scheduler
@@ -122,3 +156,4 @@ class TU:
 
     def cursor_loc(self, c: ci.Cursor) -> SrcLoc:
         return self.loc(c.location)
+

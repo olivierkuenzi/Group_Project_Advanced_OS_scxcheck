@@ -59,3 +59,55 @@ class KConfig:
                 raise ValueError(f"unsupported preprocessor condition: {directive!r}")
             return bool(eval(expr, {"__builtins__": {}}, {}))  # noqa: S307 - sanitized above
         raise ValueError(f"unsupported preprocessor condition: {directive!r}")
+
+class CondStack:
+    """
+    Follow the #if / #elif / #else / #endif blocks around the lines we read.
+
+    We feed every line to feed(). It eats the preprocessor lines and keeps a stack with
+    one frame per open #if. A frame remembers the directives of the branches seen so
+    far, so that at most one branch of an #if ... #elif ... #else is taken.
+    """
+
+    def __init__(self, cfg: KConfig):
+        self.cfg = cfg
+        # one frame per open #if: [directives so far, a branch was taken, this branch is on]
+        self.frames: list[tuple[list[str], bool, bool]] = []
+
+    def feed(self, line: str) -> bool:
+        """Handle line if it is a preprocessor line and return True, else return False."""
+        m = re.match(r"#\s*(\w*)", line)
+        if not m:
+            return False
+        word = m.group(1)
+        if word in ("if", "ifdef", "ifndef"):
+            v = self.cfg.eval_condition(line)
+            self.frames.append(([line], v, v))
+        elif word in ("elif", "else", "endif"):
+            if not self.frames:
+                raise ValueError(f"{line!r} without #if")
+            seen, taken, _ = self.frames.pop()
+            if word == "elif":
+                v = not taken and self.cfg.eval_condition(line)
+                self.frames.append((seen + [line], taken or v, v))
+            elif word == "else":
+                self.frames.append((seen + [line], True, not taken))
+        else:
+            raise ValueError(f"unsupported preprocessor line: {line!r}")
+        return True
+
+    @property
+    def active(self) -> bool:
+        """True if the current line is compiled in with our .config."""
+        return all(on for _, _, on in self.frames)
+
+    @property
+    def condition(self) -> str | None:
+        """The condition of the current line as text, e.g. '!(#ifdef CONFIG_A) && #elif defined(CONFIG_B)'."""
+        parts = []
+        for seen, _, _ in self.frames:
+            *earlier, last = seen
+            parts += [f"!({d})" for d in earlier]
+            if not last.lstrip("# ").startswith("else"):
+                parts.append(last)
+        return " && ".join(parts) or None
