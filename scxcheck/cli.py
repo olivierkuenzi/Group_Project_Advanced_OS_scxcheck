@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from os.path import relpath
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -21,6 +22,8 @@ python -m scxcheck callgraph scx_bpf_destroy_dsq --dot --facts | dot -Tsvg > des
 python -m scxcheck contexts scx_bpf_select_cpu_dfl          locks held on entry, per context
 python -m scxcheck selfcheck                                check all lockdep assertions vs. computed locksets
 python -m scxcheck deferred scx_bpf_dsq_insert --target dispatch_enqueue --contexts
+python -m scxcheck check scx_bpf_destroy_dsq                verdicts of the invariants on one kfunc
+python -m scxcheck report                                   write the Markdown report (docs/report.md)
 """
 
 def cmd_parse_check(a: argparse.Namespace) -> int:
@@ -280,6 +283,71 @@ def cmd_deferred(a: argparse.Namespace) -> int:
     return int(incomplete)
 
 
+def _run_checks(s, kfuncs, ids, kernel_tree=None):
+    from .invariants import all_invariants
+    from .invariants.engine import Engine
+
+    eng = Engine(s)
+    invs = [i for i in all_invariants(s, kernel_tree=kernel_tree) if not ids or i.id in ids]
+    verdicts = {(k, i.id): eng.check(i, k) for i in invs for k in kfuncs}
+    return invs, verdicts, eng.capped
+
+
+def cmd_check(a: argparse.Namespace) -> int:
+    """Check the three invariants on kfuncs; print verdicts (and explanations with -v)."""
+    from .invariants.report import explain
+    from .session import Session
+
+    s = Session(a.src, a.pre)
+    kfuncs = a.kfuncs or sorted(s.inventory.kfuncs)
+    try:
+        invs, verdicts, _ = _run_checks(s, kfuncs, a.inv, a.kernel_tree)
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    bad = 0
+    for k in kfuncs:
+        for inv in invs:
+            v = verdicts[(k, inv.id)]
+            bad += v.static_status in {"VIOLATED", "INCOMPLETE"}
+            if a.verbose or a.full or len(kfuncs) == 1:
+                print(f"== {k} / {inv.id} ({inv.title}): {v.verdict}")
+                for line in explain(v, full=a.full):
+                    print("   " + line)
+            elif v.static_status != "N/A":
+                print(f"{k:36} {inv.id}  {v.verdict}")
+    return 1 if bad and not a.no_fail else 0
+
+
+def cmd_report(a: argparse.Namespace) -> int:
+    """Write the per-kfunc Markdown report for all kfuncs and all invariants."""
+    from .dataflow import MAX_ELEMS
+    from .invariants.report import Build, markdown
+    from .session import Session
+
+    s = Session(a.src, a.pre)
+    try:
+        invs, verdicts, capped = _run_checks(s, sorted(s.inventory.kfuncs), None, a.kernel_tree)
+    except (OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    if capped:
+        print(
+            f"error: state cap (MAX_ELEMS={MAX_ELEMS:,} per CFG node) discarded path information.",
+            file=sys.stderr,
+        )
+        for location in sorted(capped):
+            print(f"  {location}", file=sys.stderr)
+        print("Increase MAX_ELEMS in scxcheck/dataflow.py and rerun scxcheck report.", file=sys.stderr)
+        return 1
+    out = Path(a.out)
+    runtime_doc = Path(relpath(ROOT / "docs" / "09-runtime.md", out.parent)).as_posix()
+    build = Build.load(s.pre, MAX_ELEMS, runtime_doc)
+    out.write_text(markdown(invs, verdicts, build), encoding="utf-8")
+    print(f"wrote {a.out}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     from .facts import FACT_KINDS
     
@@ -345,6 +413,24 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--errors", action="store_true", help="also show edges written only by the error/exit path")
     s.add_argument("kfunc")
     s.set_defaults(fn=cmd_deferred)
+
+    s = sub.add_parser("check", help="check the three invariants on kfuncs")
+    s.add_argument("--src", default=DEFAULT_SRC)
+    s.add_argument("--pre", default=DEFAULT_PRE)
+    s.add_argument("--inv", nargs="+", choices=("inv1", "inv2", "inv3"), help="only these invariants")
+    s.add_argument("--kernel-tree", type=Path, help="clean pinned Linux checkout for Inv2 source-reviewed contracts")
+    s.add_argument("-v", "--verbose", action="store_true", help="explain every verdict")
+    s.add_argument("--full", action="store_true", help="show detailed evidence at every checked site")
+    s.add_argument("--no-fail", action="store_true")
+    s.add_argument("kfuncs", nargs="*")
+    s.set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("report", help="write the per-kfunc invariant report (Markdown)")
+    s.add_argument("--src", default=DEFAULT_SRC)
+    s.add_argument("--pre", default=DEFAULT_PRE)
+    s.add_argument("--kernel-tree", type=Path, help="clean pinned Linux checkout for Inv2 source-reviewed contracts")
+    s.add_argument("--out", default=ROOT / "docs" / "report.md")
+    s.set_defaults(fn=cmd_report)
 
     a = p.parse_args(argv)
     if a.cmd == "callgraph" and a.facts and not a.dot:
