@@ -1,0 +1,429 @@
+7.1.0-p7-lockdep
+===== p7_select_cpu_affinity (14:58:03)
+lockdep before:  debug_locks: 1
+===== START =====
+TEST: p7_select_cpu_affinity
+DESCRIPTION: P7 rule 3.4: an idle CPU returned by a select_cpu kfunc is in p->cpus_ptr
+OUTPUT:
+P7 3.4: calls dfl=45619 and=45833 compat=46080 checked=96691 bad=0 exit=0 ""
+ok 1 p7_select_cpu_affinity # 
+=====  END  =====
+
+
+=============================
+
+RESULTS:
+
+PASSED:  1
+SKIPPED: 0
+FAILED:  0
+runner exit: 0
+--- kernel log since start of p7_select_cpu_affinity:
+[ 5642.040989] p7-marker-p7_dsq_iter_snapshot
+[ 5642.125894] sched_ext: BPF scheduler "p7_iter" enabled
+[ 5647.074970] sched_ext: BPF scheduler "p7_iter" disabled (unregistered from user space)
+[ 5647.092739] p7-marker-p7_destroy_dsq
+[ 5647.175478] sched_ext: BPF scheduler "p7_inuse" enabled
+[ 5647.246302] sched_ext: BPF scheduler "p7_inuse" disabled (runtime error)
+[ 5647.246362] sched_ext: p7_inuse: invalid DSQ ID 0x0000000000007101
+[ 5647.248327]    scx_exit+0x4c/0x74
+[ 5647.248330]    scx_bpf_dsq_move_to_local___v2+0x10c/0x17c
+[ 5647.248332]    scx_bpf_dsq_move_to_local+0x18/0x28
+[ 5647.248335]    bpf_prog_82841ea62e1ef014_p7inuse_dispatch+0xd0/0xf0
+[ 5647.248337]    bpf__sched_ext_ops_dispatch+0x60/0x90
+[ 5647.248339]    do_pick_task_scx+0x3ec/0x7cc
+[ 5647.248341]    pick_task_scx+0x14/0x20
+[ 5647.248343]    __schedule+0x568/0x11fc
+[ 5647.248345]    schedule+0x4c/0xcc
+[ 5647.248348]    do_nanosleep+0x70/0x188
+[ 5647.248350]    hrtimer_nanosleep+0x88/0xf4
+[ 5647.248352]    common_nsleep+0x48/0x54
+[ 5647.248354]    __arm64_sys_clock_nanosleep+0x110/0x144
+[ 5647.248355]    invoke_syscall+0x48/0xf4
+[ 5647.248356]    el0_svc_common+0x8c/0xd8
+[ 5647.248357]    do_el0_svc+0x1c/0x28
+[ 5647.248358]    el0_svc+0x58/0x1d4
+[ 5647.248359]    el0t_64_sync_handler+0x84/0x12c
+[ 5647.248362]    el0t_64_sync+0x198/0x19c
+[ 5648.048092] sched_ext: BPF scheduler "p7_gone" enabled
+[ 5648.070289] sched_ext: BPF scheduler "p7_gone" disabled (runtime error)
+[ 5648.070319] sched_ext: p7_gone: non-existent DSQ 0x7102
+[ 5648.070407]    scx_exit+0x4c/0x74
+[ 5648.070441]    find_dsq_for_dispatch+0x108/0x188
+[ 5648.070443]    do_enqueue_task+0x404/0x594
+[ 5648.070445]    enqueue_task_scx+0x2a8/0x350
+[ 5648.070447]    ttwu_do_activate+0xe4/0x208
+[ 5648.070448]    try_to_wake_up+0x308/0x428
+[ 5648.070450]    wake_up_process+0x18/0x24
+[ 5648.070452]    kick_pool+0xe4/0x178
+[ 5648.070453]    __queue_work+0x4f8/0x794
+[ 5648.070455]    queue_work_on+0x60/0xe4
+[ 5648.070457]    vfree_atomic+0x90/0xa0
+[ 5648.070458]    vfree+0xe0/0x138
+[ 5648.070460]    thread_stack_free_rcu+0x28/0x38
+[ 5648.070462]    rcu_core+0x3c4/0x8c4
+[ 5648.070464]    rcu_core_si+0x10/0x1c
+[ 5648.070466]    handle_softirqs+0x174/0x56c
+[ 5648.070468]    __do_softirq+0x14/0x20
+[ 5648.070469]    ____do_softirq+0x10/0x1c
+[ 5648.070471]    call_on_irq_stack+0x30/0x48
+[ 5648.070472]    do_softirq_own_stack+0x1c/0x28
+[ 5648.070474]    __irq_exit_rcu+0xd4/0x18c
+[ 5648.070476]    irq_exit_rcu+0x10/0x34
+[ 5648.070478]    el1_interrupt+0x40/0x60
+[ 5648.070479]    el1h_64_irq_handler+0x18/0x24
+[ 5648.070481]    el1h_64_irq+0x6c/0x70
+[ 5648.070482]    do_idle+0x1c8/0x310
+[ 5648.070484]    cpu_startup_entry+0x34/0x38
+[ 5648.070486]    secondary_start_kernel+0x12c/0x14c
+[ 5648.070488]    __secondary_switched+0xc0/0xc4
+[ 5649.026324] p7-marker-p7_sub_select_cpu
+[ 5788.251237] p7-marker-p7_select_cpu_affinity
+[ 5788.332025] sched_ext: BPF scheduler "p7_affinity" enabled
+[ 5793.090809] sched_ext: BPF scheduler "p7_affinity" disabled (unregistered from user space)
+lockdep after:  debug_locks: 1
+===== p7_dsq_iter_snapshot (14:58:08)
+lockdep before:  debug_locks: 1
+===== START =====
+TEST: p7_dsq_iter_snapshot
+DESCRIPTION: P7 inv1: tasks moved back into the iterated DSQ are not returned again
+OUTPUT:
+P7 inv1: rounds=188851 returned=253451 moved=217640 dups=0 exit=0 ""
+ok 1 p7_dsq_iter_snapshot # 
+=====  END  =====
+
+
+=============================
+
+RESULTS:
+
+PASSED:  1
+SKIPPED: 0
+FAILED:  0
+runner exit: 0
+--- kernel log since start of p7_dsq_iter_snapshot:
+[ 5642.125894] sched_ext: BPF scheduler "p7_iter" enabled
+[ 5647.074970] sched_ext: BPF scheduler "p7_iter" disabled (unregistered from user space)
+[ 5647.092739] p7-marker-p7_destroy_dsq
+[ 5647.175478] sched_ext: BPF scheduler "p7_inuse" enabled
+[ 5647.246302] sched_ext: BPF scheduler "p7_inuse" disabled (runtime error)
+[ 5647.246362] sched_ext: p7_inuse: invalid DSQ ID 0x0000000000007101
+[ 5647.248327]    scx_exit+0x4c/0x74
+[ 5647.248330]    scx_bpf_dsq_move_to_local___v2+0x10c/0x17c
+[ 5647.248332]    scx_bpf_dsq_move_to_local+0x18/0x28
+[ 5647.248335]    bpf_prog_82841ea62e1ef014_p7inuse_dispatch+0xd0/0xf0
+[ 5647.248337]    bpf__sched_ext_ops_dispatch+0x60/0x90
+[ 5647.248339]    do_pick_task_scx+0x3ec/0x7cc
+[ 5647.248341]    pick_task_scx+0x14/0x20
+[ 5647.248343]    __schedule+0x568/0x11fc
+[ 5647.248345]    schedule+0x4c/0xcc
+[ 5647.248348]    do_nanosleep+0x70/0x188
+[ 5647.248350]    hrtimer_nanosleep+0x88/0xf4
+[ 5647.248352]    common_nsleep+0x48/0x54
+[ 5647.248354]    __arm64_sys_clock_nanosleep+0x110/0x144
+[ 5647.248355]    invoke_syscall+0x48/0xf4
+[ 5647.248356]    el0_svc_common+0x8c/0xd8
+[ 5647.248357]    do_el0_svc+0x1c/0x28
+[ 5647.248358]    el0_svc+0x58/0x1d4
+[ 5647.248359]    el0t_64_sync_handler+0x84/0x12c
+[ 5647.248362]    el0t_64_sync+0x198/0x19c
+[ 5648.048092] sched_ext: BPF scheduler "p7_gone" enabled
+[ 5648.070289] sched_ext: BPF scheduler "p7_gone" disabled (runtime error)
+[ 5648.070319] sched_ext: p7_gone: non-existent DSQ 0x7102
+[ 5648.070407]    scx_exit+0x4c/0x74
+[ 5648.070441]    find_dsq_for_dispatch+0x108/0x188
+[ 5648.070443]    do_enqueue_task+0x404/0x594
+[ 5648.070445]    enqueue_task_scx+0x2a8/0x350
+[ 5648.070447]    ttwu_do_activate+0xe4/0x208
+[ 5648.070448]    try_to_wake_up+0x308/0x428
+[ 5648.070450]    wake_up_process+0x18/0x24
+[ 5648.070452]    kick_pool+0xe4/0x178
+[ 5648.070453]    __queue_work+0x4f8/0x794
+[ 5648.070455]    queue_work_on+0x60/0xe4
+[ 5648.070457]    vfree_atomic+0x90/0xa0
+[ 5648.070458]    vfree+0xe0/0x138
+[ 5648.070460]    thread_stack_free_rcu+0x28/0x38
+[ 5648.070462]    rcu_core+0x3c4/0x8c4
+[ 5648.070464]    rcu_core_si+0x10/0x1c
+[ 5648.070466]    handle_softirqs+0x174/0x56c
+[ 5648.070468]    __do_softirq+0x14/0x20
+[ 5648.070469]    ____do_softirq+0x10/0x1c
+[ 5648.070471]    call_on_irq_stack+0x30/0x48
+[ 5648.070472]    do_softirq_own_stack+0x1c/0x28
+[ 5648.070474]    __irq_exit_rcu+0xd4/0x18c
+[ 5648.070476]    irq_exit_rcu+0x10/0x34
+[ 5648.070478]    el1_interrupt+0x40/0x60
+[ 5648.070479]    el1h_64_irq_handler+0x18/0x24
+[ 5648.070481]    el1h_64_irq+0x6c/0x70
+[ 5648.070482]    do_idle+0x1c8/0x310
+[ 5648.070484]    cpu_startup_entry+0x34/0x38
+[ 5648.070486]    secondary_start_kernel+0x12c/0x14c
+[ 5648.070488]    __secondary_switched+0xc0/0xc4
+[ 5649.026324] p7-marker-p7_sub_select_cpu
+[ 5788.251237] p7-marker-p7_select_cpu_affinity
+[ 5788.332025] sched_ext: BPF scheduler "p7_affinity" enabled
+[ 5793.090809] sched_ext: BPF scheduler "p7_affinity" disabled (unregistered from user space)
+[ 5793.109626] p7-marker-p7_dsq_iter_snapshot
+[ 5793.188108] sched_ext: BPF scheduler "p7_iter" enabled
+[ 5798.066831] sched_ext: BPF scheduler "p7_iter" disabled (unregistered from user space)
+lockdep after:  debug_locks: 1
+===== p7_destroy_dsq (14:58:13)
+lockdep before:  debug_locks: 1
+===== START =====
+TEST: p7_destroy_dsq
+DESCRIPTION: P7 inv2: destroying a non-empty DSQ, and inserting into a destroyed one, are refused
+OUTPUT:
+P7 inv2 in-use: tried=1 nr_before=1 exit=1024 "attempting to destroy in-use dsq 0x0000000000007101 (nr=1)"
+P7 inv2 gone: exit=1024 "non-existent DSQ 0x7102"
+ok 1 p7_destroy_dsq # 
+=====  END  =====
+
+
+=============================
+
+RESULTS:
+
+PASSED:  1
+SKIPPED: 0
+FAILED:  0
+runner exit: 0
+--- kernel log since start of p7_destroy_dsq:
+[ 5647.175478] sched_ext: BPF scheduler "p7_inuse" enabled
+[ 5647.246302] sched_ext: BPF scheduler "p7_inuse" disabled (runtime error)
+[ 5647.246362] sched_ext: p7_inuse: invalid DSQ ID 0x0000000000007101
+[ 5647.248327]    scx_exit+0x4c/0x74
+[ 5647.248330]    scx_bpf_dsq_move_to_local___v2+0x10c/0x17c
+[ 5647.248332]    scx_bpf_dsq_move_to_local+0x18/0x28
+[ 5647.248335]    bpf_prog_82841ea62e1ef014_p7inuse_dispatch+0xd0/0xf0
+[ 5647.248337]    bpf__sched_ext_ops_dispatch+0x60/0x90
+[ 5647.248339]    do_pick_task_scx+0x3ec/0x7cc
+[ 5647.248341]    pick_task_scx+0x14/0x20
+[ 5647.248343]    __schedule+0x568/0x11fc
+[ 5647.248345]    schedule+0x4c/0xcc
+[ 5647.248348]    do_nanosleep+0x70/0x188
+[ 5647.248350]    hrtimer_nanosleep+0x88/0xf4
+[ 5647.248352]    common_nsleep+0x48/0x54
+[ 5647.248354]    __arm64_sys_clock_nanosleep+0x110/0x144
+[ 5647.248355]    invoke_syscall+0x48/0xf4
+[ 5647.248356]    el0_svc_common+0x8c/0xd8
+[ 5647.248357]    do_el0_svc+0x1c/0x28
+[ 5647.248358]    el0_svc+0x58/0x1d4
+[ 5647.248359]    el0t_64_sync_handler+0x84/0x12c
+[ 5647.248362]    el0t_64_sync+0x198/0x19c
+[ 5648.048092] sched_ext: BPF scheduler "p7_gone" enabled
+[ 5648.070289] sched_ext: BPF scheduler "p7_gone" disabled (runtime error)
+[ 5648.070319] sched_ext: p7_gone: non-existent DSQ 0x7102
+[ 5648.070407]    scx_exit+0x4c/0x74
+[ 5648.070441]    find_dsq_for_dispatch+0x108/0x188
+[ 5648.070443]    do_enqueue_task+0x404/0x594
+[ 5648.070445]    enqueue_task_scx+0x2a8/0x350
+[ 5648.070447]    ttwu_do_activate+0xe4/0x208
+[ 5648.070448]    try_to_wake_up+0x308/0x428
+[ 5648.070450]    wake_up_process+0x18/0x24
+[ 5648.070452]    kick_pool+0xe4/0x178
+[ 5648.070453]    __queue_work+0x4f8/0x794
+[ 5648.070455]    queue_work_on+0x60/0xe4
+[ 5648.070457]    vfree_atomic+0x90/0xa0
+[ 5648.070458]    vfree+0xe0/0x138
+[ 5648.070460]    thread_stack_free_rcu+0x28/0x38
+[ 5648.070462]    rcu_core+0x3c4/0x8c4
+[ 5648.070464]    rcu_core_si+0x10/0x1c
+[ 5648.070466]    handle_softirqs+0x174/0x56c
+[ 5648.070468]    __do_softirq+0x14/0x20
+[ 5648.070469]    ____do_softirq+0x10/0x1c
+[ 5648.070471]    call_on_irq_stack+0x30/0x48
+[ 5648.070472]    do_softirq_own_stack+0x1c/0x28
+[ 5648.070474]    __irq_exit_rcu+0xd4/0x18c
+[ 5648.070476]    irq_exit_rcu+0x10/0x34
+[ 5648.070478]    el1_interrupt+0x40/0x60
+[ 5648.070479]    el1h_64_irq_handler+0x18/0x24
+[ 5648.070481]    el1h_64_irq+0x6c/0x70
+[ 5648.070482]    do_idle+0x1c8/0x310
+[ 5648.070484]    cpu_startup_entry+0x34/0x38
+[ 5648.070486]    secondary_start_kernel+0x12c/0x14c
+[ 5648.070488]    __secondary_switched+0xc0/0xc4
+[ 5649.026324] p7-marker-p7_sub_select_cpu
+[ 5788.251237] p7-marker-p7_select_cpu_affinity
+[ 5788.332025] sched_ext: BPF scheduler "p7_affinity" enabled
+[ 5793.090809] sched_ext: BPF scheduler "p7_affinity" disabled (unregistered from user space)
+[ 5793.109626] p7-marker-p7_dsq_iter_snapshot
+[ 5793.188108] sched_ext: BPF scheduler "p7_iter" enabled
+[ 5798.066831] sched_ext: BPF scheduler "p7_iter" disabled (unregistered from user space)
+[ 5798.085157] p7-marker-p7_destroy_dsq
+[ 5798.172100] sched_ext: BPF scheduler "p7_inuse" enabled
+[ 5798.190986] sched_ext: BPF scheduler "p7_inuse" disabled (runtime error)
+[ 5798.191018] sched_ext: p7_inuse: attempting to destroy in-use dsq 0x0000000000007101 (nr=1)
+[ 5798.191069]    scx_exit+0x4c/0x74
+[ 5798.191119]    destroy_dsq+0xc0/0x580
+[ 5798.191227]    scx_bpf_destroy_dsq+0x80/0xe4
+[ 5798.191231]    bpf_prog_6f2e45814ea11584_p7inuse_dispatch+0xbc/0x128
+[ 5798.191233]    bpf__sched_ext_ops_dispatch+0x60/0x90
+[ 5798.191235]    do_pick_task_scx+0x3ec/0x7cc
+[ 5798.191236]    pick_task_scx+0x14/0x20
+[ 5798.191238]    __schedule+0x568/0x11fc
+[ 5798.191241]    schedule+0x4c/0xcc
+[ 5798.191243]    syslog_print+0x14c/0x330
+[ 5798.191244]    do_syslog+0x130/0x454
+[ 5798.191245]    kmsg_read+0x4c/0x68
+[ 5798.191247]    proc_reg_read+0x7c/0x104
+[ 5798.191249]    vfs_read+0xd8/0x2b0
+[ 5798.191251]    ksys_read+0x78/0xec
+[ 5798.191253]    __arm64_sys_read+0x1c/0x28
+[ 5798.191256]    invoke_syscall+0x48/0xf4
+[ 5798.191258]    el0_svc_common+0x80/0xd8
+[ 5798.191259]    do_el0_svc+0x1c/0x28
+[ 5798.191261]    el0_svc+0x58/0x1d4
+[ 5798.191263]    el0t_64_sync_handler+0x84/0x12c
+[ 5798.191265]    el0t_64_sync+0x198/0x19c
+[ 5799.060052] sched_ext: BPF scheduler "p7_gone" enabled
+[ 5799.074324] sched_ext: BPF scheduler "p7_gone" disabled (runtime error)
+[ 5799.074398] sched_ext: p7_gone: non-existent DSQ 0x7102
+[ 5799.074400]    scx_exit+0x4c/0x74
+[ 5799.074402]    find_dsq_for_dispatch+0x108/0x188
+[ 5799.074405]    do_enqueue_task+0x404/0x594
+[ 5799.074406]    enqueue_task_scx+0x2a8/0x350
+[ 5799.074408]    ttwu_do_activate+0xe4/0x208
+[ 5799.074410]    try_to_wake_up+0x308/0x428
+[ 5799.074412]    wake_up_q+0x6c/0xcc
+[ 5799.074414]    futex_wake+0x158/0x1ac
+[ 5799.074416]    do_futex+0x144/0x1bc
+[ 5799.074417]    __arm64_sys_futex+0x134/0x180
+[ 5799.074419]    invoke_syscall+0x48/0xf4
+[ 5799.074421]    el0_svc_common+0x8c/0xd8
+[ 5799.074422]    do_el0_svc+0x1c/0x28
+[ 5799.074423]    el0_svc+0x58/0x1d4
+[ 5799.074425]    el0t_64_sync_handler+0x84/0x12c
+[ 5799.074427]    el0t_64_sync+0x198/0x19c
+lockdep after:  debug_locks: 1
+===== p7_sub_select_cpu (14:58:15)
+lockdep before:  debug_locks: 1
+===== START =====
+TEST: p7_sub_select_cpu
+DESCRIPTION: P7 J31: scx_bpf_select_cpu_and() with a sub-scheduler attached, from SYSCALL
+OUTPUT:
+P7 J31: test_run=0 retval=0 called=1 result=-22
+P7 J31: root exit kind=1024 msg="__scx_bpf_select_cpu_and() must be used"
+ok 1 p7_sub_select_cpu # 
+=====  END  =====
+
+
+=============================
+
+RESULTS:
+
+PASSED:  1
+SKIPPED: 0
+FAILED:  0
+runner exit: 0
+--- kernel log since start of p7_sub_select_cpu:
+[ 5788.251237] p7-marker-p7_select_cpu_affinity
+[ 5788.332025] sched_ext: BPF scheduler "p7_affinity" enabled
+[ 5793.090809] sched_ext: BPF scheduler "p7_affinity" disabled (unregistered from user space)
+[ 5793.109626] p7-marker-p7_dsq_iter_snapshot
+[ 5793.188108] sched_ext: BPF scheduler "p7_iter" enabled
+[ 5798.066831] sched_ext: BPF scheduler "p7_iter" disabled (unregistered from user space)
+[ 5798.085157] p7-marker-p7_destroy_dsq
+[ 5798.172100] sched_ext: BPF scheduler "p7_inuse" enabled
+[ 5798.190986] sched_ext: BPF scheduler "p7_inuse" disabled (runtime error)
+[ 5798.191018] sched_ext: p7_inuse: attempting to destroy in-use dsq 0x0000000000007101 (nr=1)
+[ 5798.191069]    scx_exit+0x4c/0x74
+[ 5798.191119]    destroy_dsq+0xc0/0x580
+[ 5798.191227]    scx_bpf_destroy_dsq+0x80/0xe4
+[ 5798.191231]    bpf_prog_6f2e45814ea11584_p7inuse_dispatch+0xbc/0x128
+[ 5798.191233]    bpf__sched_ext_ops_dispatch+0x60/0x90
+[ 5798.191235]    do_pick_task_scx+0x3ec/0x7cc
+[ 5798.191236]    pick_task_scx+0x14/0x20
+[ 5798.191238]    __schedule+0x568/0x11fc
+[ 5798.191241]    schedule+0x4c/0xcc
+[ 5798.191243]    syslog_print+0x14c/0x330
+[ 5798.191244]    do_syslog+0x130/0x454
+[ 5798.191245]    kmsg_read+0x4c/0x68
+[ 5798.191247]    proc_reg_read+0x7c/0x104
+[ 5798.191249]    vfs_read+0xd8/0x2b0
+[ 5798.191251]    ksys_read+0x78/0xec
+[ 5798.191253]    __arm64_sys_read+0x1c/0x28
+[ 5798.191256]    invoke_syscall+0x48/0xf4
+[ 5798.191258]    el0_svc_common+0x80/0xd8
+[ 5798.191259]    do_el0_svc+0x1c/0x28
+[ 5798.191261]    el0_svc+0x58/0x1d4
+[ 5798.191263]    el0t_64_sync_handler+0x84/0x12c
+[ 5798.191265]    el0t_64_sync+0x198/0x19c
+[ 5799.060052] sched_ext: BPF scheduler "p7_gone" enabled
+[ 5799.074324] sched_ext: BPF scheduler "p7_gone" disabled (runtime error)
+[ 5799.074398] sched_ext: p7_gone: non-existent DSQ 0x7102
+[ 5799.074400]    scx_exit+0x4c/0x74
+[ 5799.074402]    find_dsq_for_dispatch+0x108/0x188
+[ 5799.074405]    do_enqueue_task+0x404/0x594
+[ 5799.074406]    enqueue_task_scx+0x2a8/0x350
+[ 5799.074408]    ttwu_do_activate+0xe4/0x208
+[ 5799.074410]    try_to_wake_up+0x308/0x428
+[ 5799.074412]    wake_up_q+0x6c/0xcc
+[ 5799.074414]    futex_wake+0x158/0x1ac
+[ 5799.074416]    do_futex+0x144/0x1bc
+[ 5799.074417]    __arm64_sys_futex+0x134/0x180
+[ 5799.074419]    invoke_syscall+0x48/0xf4
+[ 5799.074421]    el0_svc_common+0x8c/0xd8
+[ 5799.074422]    do_el0_svc+0x1c/0x28
+[ 5799.074423]    el0_svc+0x58/0x1d4
+[ 5799.074425]    el0t_64_sync_handler+0x84/0x12c
+[ 5799.074427]    el0t_64_sync+0x198/0x19c
+[ 5800.027987] p7-marker-p7_sub_select_cpu
+[ 5800.099996] sched_ext: BPF scheduler "p7_root" enabled
+[ 5800.100787] sched_ext: BPF sub-scheduler "p7_sub" enabled
+
+[ 5800.100901] =============================
+[ 5800.100903] WARNING: suspicious RCU usage
+[ 5800.100904] 7.1.0-p7-lockdep #2 Not tainted
+[ 5800.100906] -----------------------------
+[ 5800.100907] kernel/sched/ext_internal.h:1398 suspicious rcu_dereference_protected() usage!
+[ 5800.100909] 
+               other info that might help us debug this:
+
+[ 5800.100910] 
+               rcu_scheduler_active = 2, debug_locks = 1
+[ 5800.100911] 3 locks held by runner/26789:
+[ 5800.100913]  #0: ffffba28ad3de730 (rcu_tasks_trace_srcu_struct){....}-{0:0}, at: rcu_try_lock_acquire+0x0/0x44
+[ 5800.100943]  #1: ffffba28ad3de670 (rcu_read_lock){....}-{1:3}, at: rcu_lock_acquire+0x0/0x44
+[ 5800.100952]  #2: ffffba28ad3de670 (rcu_read_lock){....}-{1:3}, at: rcu_lock_acquire+0x0/0x3c
+[ 5800.100958] 
+               stack backtrace:
+[ 5800.100966] CPU: 5 UID: 0 PID: 26789 Comm: runner Kdump: loaded Not tainted 7.1.0-p7-lockdep #2 PREEMPT 
+[ 5800.100968] Hardware name: QEMU QEMU Virtual Machine, BIOS 0.0.0 02/06/2015
+[ 5800.100969] Sched_ext: p7_root (enabled+all), task: runnable_at=+0ms
+[ 5800.100970] Call trace:
+[ 5800.100970]  show_stack+0x18/0x24 (C)
+[ 5800.100973]  __dump_stack+0x28/0x38
+[ 5800.100974]  dump_stack_lvl+0x74/0xa4
+[ 5800.100975]  dump_stack+0x18/0x24
+[ 5800.100976]  lockdep_rcu_suspicious+0x134/0x1cc
+[ 5800.100977]  scx_task_sched+0x8c/0xa0
+[ 5800.100978]  scx_bpf_select_cpu_and+0x180/0x19c
+[ 5800.100980]  bpf_prog_247e88fd96889b3e_p7_call_select_cpu_and+0x98/0x110
+[ 5800.100981]  bpf_prog_run_pin_on_cpu+0xa0/0x1e0
+[ 5800.100983]  bpf_prog_test_run_syscall+0xfc/0x15c
+[ 5800.100984]  bpf_prog_test_run+0xd4/0x13c
+[ 5800.100986]  __sys_bpf+0x428/0x504
+[ 5800.100988]  __arm64_sys_bpf+0x24/0x34
+[ 5800.100989]  invoke_syscall+0x48/0xf4
+[ 5800.100991]  el0_svc_common+0x8c/0xd8
+[ 5800.100992]  do_el0_svc+0x1c/0x28
+[ 5800.100992]  el0_svc+0x58/0x1d4
+[ 5800.100995]  el0t_64_sync_handler+0x84/0x12c
+[ 5800.100996]  el0t_64_sync+0x198/0x19c
+[ 5800.122805] sched_ext: BPF scheduler "p7_root" disabled (runtime error)
+[ 5800.122820] sched_ext: p7_root: __scx_bpf_select_cpu_and() must be used
+[ 5800.122856]    scx_exit+0x4c/0x74
+[ 5800.122878]    scx_bpf_select_cpu_and+0x194/0x19c
+[ 5800.122880]    bpf_prog_247e88fd96889b3e_p7_call_select_cpu_and+0x98/0x110
+[ 5800.122881]    bpf_prog_run_pin_on_cpu+0xa0/0x1e0
+[ 5800.122883]    bpf_prog_test_run_syscall+0xfc/0x15c
+[ 5800.122885]    bpf_prog_test_run+0xd4/0x13c
+[ 5800.122887]    __sys_bpf+0x428/0x504
+[ 5800.122889]    __arm64_sys_bpf+0x24/0x34
+[ 5800.122891]    invoke_syscall+0x48/0xf4
+[ 5800.122892]    el0_svc_common+0x8c/0xd8
+[ 5800.122896]    do_el0_svc+0x1c/0x28
+[ 5800.122897]    el0_svc+0x58/0x1d4
+[ 5800.122898]    el0t_64_sync_handler+0x84/0x12c
+[ 5800.122900]    el0t_64_sync+0x198/0x19c
+lockdep after:  debug_locks: 1
