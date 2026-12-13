@@ -1,0 +1,134 @@
+"""Definitions and checkable rules for the three project invariants."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from .base import FormalStatement, Runtime
+
+
+FORMAL = {
+    "inv1": FormalStatement(
+        "An iterator over a user DSQ returns each task at most once, skips newer entries, "
+        "and returns tasks that still belong to the queue at the iterator step.",
+        r"""\begin{aligned}
+\forall I,p,\quad N_I(p) &\le 1,\\
+\operatorname{return}(I,p,t) &\Rightarrow
+\operatorname{dsq}(p,t)=q_I
+\land \neg\operatorname{u32\_before}(s_I,s_p(t)).
+\end{aligned}""",
+        r"$q_I$ is the user queue allocation, $s_I$ its saved sequence, $s_p(t)$ the task’s enqueue stamp "
+        r"at the iterator step, and $N_I(p)$ the number of returns of task $p$ by iterator $I$. "
+        "The sequence comparison uses 32-bit wraparound ordering and assumes fewer than "
+        "$2^{31}$ insertions over the iteration.",
+        "The iterator is created in an RCU read-side section. After successful creation, membership "
+        "and sequence are observed under the DSQ lock. The snapshot size bounds the number of returned tasks. "
+        "If creation fails, the iterator’s next call returns NULL and destruction has no effect. "
+        "The static checks cover lock classes at relevant accesses and shared iterator code patterns. "
+        "The recorded iterator test exercises repeated moves back into the same queue.",
+    ),
+    "inv2": FormalStatement(
+        "A successfully unlinked custom DSQ allocation stays invalid and empty until it is freed.",
+        r"""\forall q\;\forall t\in[t_0(q),t_1(q)),\quad
+\operatorname{id}(q,t)=\mathrm{SCX\_DSQ\_INVALID}
+\land \operatorname{nr}(q,t)=0
+\land \operatorname{tasks}(q,t)=\varnothing.""",
+        r"$q$ is one allocation, $t_0$ is the invalidation write after unlink, $t_1$ is free, "
+        r"and $\operatorname{tasks}(q,t)$ is the set of real tasks linked into $q$ at $t$. Reusing the numeric ID "
+        "publishes a separate allocation.",
+        "The property includes references another CPU retained across invalidation. "
+        "Deferred re-enqueue checks task membership while the queue allocation exists. "
+        "Recorded runtime tests exercise refusal of nonempty destruction and fresh lookup after removal.",
+    ),
+    "inv3": FormalStatement(
+        "The team’s default CPU selection invariant states a lock precondition at selector entry, "
+        "RCU protection for topology-mask reads, and an affinity postcondition for returned CPUs.",
+        r"""\begin{aligned}
+\operatorname{enterSelector}(p,t_e) &\Rightarrow
+\operatorname{held}(\operatorname{piLock}(p),t_e)
+\land\operatorname{irqDisabled}(t_e),\\
+\operatorname{readTopology}(p,t) &\Rightarrow
+\operatorname{rcuWithinPiLock}(p,t),\\
+\operatorname{returnCPU}(K,p,c,t_r) &\Rightarrow
+0\le c<\operatorname{nr\_cpu\_ids}
+\land \operatorname{online}(c,t_r)
+\land c\in\operatorname{cpus\_ptr}(p,t_r),\\
+\operatorname{returnCPU}(K_{\rm and},p,c,t_r) &\Rightarrow c\in\operatorname{cpus\_allowed},\\
+\operatorname{returnCPU}(K,p,c,t_r) \land \operatorname{nrAllowed}(p,t_r)=1
+&\Rightarrow c=\operatorname{prev\_cpu}.
+\end{aligned}""",
+        r"$K$ is one of `scx_bpf_select_cpu_dfl`, `scx_bpf_select_cpu_and`, or "
+        r"`__scx_bpf_select_cpu_and` on a call that enters `scx_select_cpu_dfl()` and returns a CPU. "
+        r"$K_{\rm and}$ is `scx_bpf_select_cpu_and`, `cpus_allowed` is its supplied mask, "
+        r"and `prev_cpu` is the previous CPU argument. $t_e$, $t$, and $t_r$ mark selector entry, "
+        r"a dereference of an LLC or NUMA topology mask under nested RCU, and CPU return. "
+        "The team definition excludes systems without built-in idle tracking.",
+        "The checkers implement narrower conditions. The static checks accept either the PI lock "
+        "or the runqueue lock class, check selected identity predicates for inherited locks, and "
+        "evaluate reached lockdep assertions. The runtime test checks membership in `p->cpus_ptr` "
+        "only for CPUs reported idle. The IRQ state, nesting, and wider CPU postconditions are "
+        "outside those checks.",
+    ),
+}
+
+RULE_TEXT = {
+    "1.1": "Checks the DSQ lock class at enqueue stamp writes. On paths with dispatch_enqueue’s "
+           "is_local flag set, checks the runqueue lock class instead.",
+    "1.2": "Checks the DSQ lock class at the iterator’s reads of cursor->priv and p->scx.dsq_seq.",
+    "1.3": "Looks for a READ_ONCE snapshot read of dsq->seq and scans for later assignments to cursor->priv.",
+    "1.4": "Checks that recognized call sources assigned to the iterator’s queue come from find_user_dsq().",
+    "1.5": "Looks for u32_before() on a line that also reads cursor->priv and p->scx.dsq_seq.",
+    "1.6": "Looks for a list move in the iterator step whose source line references cursor.",
+    "3.1": "Checks for the PI lock or runqueue lock class at reads of p->cpus_ptr and p->nr_cpus_allowed.",
+    "3.2": "At matching affinity reads in select_cpu_from_kfunc(), checks the task-argument validation "
+           "flag in select_cpu and the runqueue equality flag in rq_locked.",
+    "3.3": "Checks the required lock-class alternatives at reached lockdep assertions that name the PI lock.",
+    "3.4": "Tests whether a CPU reported idle is in p->cpus_ptr.",
+    "3.5": "Checks select_cpu kfunc registration metadata for exclusion of BPF_PROG_TYPE_TRACING.",
+}
+
+
+def all_invariants(session, *, kernel_tree=None):
+    return [
+        replace(
+            inv,
+            formal=FORMAL[inv.id],
+            rules=[_report_rule(rule) for rule in inv.rules],
+        )
+        for inv in _checkers(session, kernel_tree)
+    ]
+
+
+def _checkers(session, kernel_tree):
+    # each invariant's checker module is added at step 8; until then a missing one is skipped
+    out = []
+    try:
+        from .inv1_iterator import INV1
+    except ModuleNotFoundError as error:
+        if error.name != __name__ + ".inv1_iterator":
+            raise
+    else:
+        out.append(INV1)
+    try:
+        from .inv2_destroy import make as make_inv2
+    except ModuleNotFoundError as error:
+        if error.name != __name__ + ".inv2_destroy":
+            raise
+    else:
+        out.append(make_inv2(session, kernel_tree))
+    try:
+        from .inv3_select_cpu import INV3
+    except ModuleNotFoundError as error:
+        if error.name != __name__ + ".inv3_select_cpu":
+            raise
+    else:
+        out.append(INV3)
+    return out
+
+
+def _report_rule(rule):
+    if isinstance(rule, Runtime) and rule.id == "3.4":
+        return replace(rule, text=RULE_TEXT[rule.id], test="tests/runtime/p7_select_cpu_affinity")
+    if rule.id in RULE_TEXT:
+        return replace(rule, text=RULE_TEXT[rule.id])
+    return rule

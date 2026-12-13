@@ -1,0 +1,78 @@
+"""Break individual mechanisms and verify the checker reports the right rule.
+
+Why: a checker that says HOLDS for everything proves nothing. Each mutation
+removes exactly one piece of the mechanism (a check, a lock, a lookup) and the
+test asserts that (1) the verdict becomes VIOLATED and (2) the failing rule is
+the one about that piece. The unmutated kernel is the control (test_checkers.py).
+
+The end-to-end cases edit a temporary copy of build_policy.i, keeping
+source line markers intact.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from scxcheck.invariants import all_invariants
+from scxcheck.invariants.engine import Engine
+from scxcheck.session import DEFAULT_PRE, Session
+
+# id: (description, anchor line before the target or None, old text, new text,
+#      invariant, kfunc, rule that must FAIL, context that must FAIL or None)
+MUTATIONS: dict[str, tuple] = {}
+
+
+def mutate(text: str, anchor, old: str, new) -> str:
+    lines = text.split("\n")
+    if anchor is not None:
+        # replace the whole line after the (unique) anchor line
+        hits = [i for i, l in enumerate(lines) if l.strip() == anchor.strip()]
+        assert len(hits) == 1, f"anchor {anchor!r} found {len(hits)} times"
+        lines[hits[0] + 1] = new
+    else:
+        hits = [i for i, l in enumerate(lines) if old in l]
+        assert len(hits) == 1, f"{old!r} found on {len(hits)} lines"
+        i = hits[0]
+        lines[i] = "" if new is None else lines[i].replace(old, new)
+    return "\n".join(lines)
+
+
+@pytest.fixture(scope="module")
+def original():
+    return (DEFAULT_PRE / "build_policy.i").read_text()
+
+
+def mutated_session(tmp_path, edits, original=None):
+    """Load the same AST input the mutation rewrites, preserving line markers."""
+    text = (DEFAULT_PRE / "build_policy.i").read_text() if original is None else original
+    for anchor, old, new in edits:
+        text = mutate(text, anchor, old, new)
+    pre = tmp_path / "pre"
+    pre.mkdir()
+    for f in os.listdir(DEFAULT_PRE):
+        if f != "build_policy.i":
+            os.symlink(DEFAULT_PRE / f, pre / f)
+    (pre / "build_policy.i").write_text(text)
+    return Session(pre=pre)
+
+
+@pytest.mark.parametrize("mid", sorted(MUTATIONS))
+def test_mutation_is_caught(mid, original, tmp_path):
+    desc, anchor, old, new, inv_id, kfunc, rule, ctx = MUTATIONS[mid]
+    s = mutated_session(tmp_path, [(anchor, old, new)], original)
+    inv = {i.id: i for i in all_invariants(s)}[inv_id]
+    v = Engine(s).check(inv, kfunc)
+    fails = [c for c in v.checks if c.status == "FAIL"]
+    assert v.verdict.startswith("VIOLATED"), f"{desc}: verdict {v.verdict}"
+    assert any(c.rule == rule for c in fails), f"{desc}: failing rules {sorted({c.rule for c in fails})}"
+    if ctx is not None:
+        assert any(c.rule == rule and c.ctx == ctx for c in fails)
+
+
+def test_mutations_preserve_lines(original):
+    n = original.count("\n")
+    for mid, (_, anchor, old, new, *_rest) in MUTATIONS.items():
+        assert mutate(original, anchor, old, new).count("\n") == n, mid
