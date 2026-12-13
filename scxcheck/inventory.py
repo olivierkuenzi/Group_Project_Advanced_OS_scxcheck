@@ -25,7 +25,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .kconfig import KConfig
+from .kconfig import KConfig, CondStack
 
 PROG_STRUCT_OPS = "BPF_PROG_TYPE_STRUCT_OPS"
 PROG_SYSCALL = "BPF_PROG_TYPE_SYSCALL"
@@ -106,36 +106,27 @@ def parse_kfunc_sets(path: Path, cfg: KConfig) -> tuple[list[KfuncEntry], list[K
     enabled: list[KfuncEntry] = []
     disabled: list[KfuncEntry] = []
     cur_set: str | None = None
-    cond_stack: list[tuple[str, bool]] = []  # (directive, value) of #if blocks inside a set
+    conds = CondStack(cfg)
     for n, raw in enumerate(path.read_text().splitlines(), 1):
         line = _strip_comments(raw).strip()
         m = re.match(r"BTF_KFUNCS_START\((\w+)\)", line)
         if m:
-            cur_set, cond_stack = m.group(1), []
+            cur_set, conds = m.group(1), CondStack(cfg)
             continue
         if cur_set is None:
             continue
         if re.match(r"BTF_KFUNCS_END\(", line):
-            if cond_stack:
+            if conds.frames:
                 raise ValueError(f"{path}:{n}: unbalanced #if inside {cur_set}")
             cur_set = None
             continue
-        if re.match(r"#\s*if", line):
-            cond_stack.append((line, cfg.eval_condition(line)))
-            continue
-        if re.match(r"#\s*else", line):
-            d, v = cond_stack.pop()
-            cond_stack.append((f"!({d})", not v))
-            continue
-        if re.match(r"#\s*endif", line):
-            cond_stack.pop()
+        if conds.feed(line):
             continue
         m = re.match(r"BTF_ID_FLAGS\(\s*func\s*,\s*(\w+)\s*(?:,\s*(.*))?\)", line)
         if m:
             flags = [f.strip() for f in (m.group(2) or "").split("|") if f.strip()]
-            cond = " && ".join(d for d, _ in cond_stack) or None
-            e = KfuncEntry(m.group(1), flags, cur_set, Loc(path.name, n), cond)
-            (enabled if all(v for _, v in cond_stack) else disabled).append(e)
+            e = KfuncEntry(m.group(1), flags, cur_set, Loc(path.name, n), conds.condition)
+            (enabled if conds.active else disabled).append(e)
         elif line:
             raise ValueError(f"{path}:{n}: unexpected line inside {cur_set}: {raw!r}")
     return enabled, disabled
@@ -189,20 +180,19 @@ def parse_filter(text: str, cfg: KConfig) -> tuple[dict[str, str], dict[str, str
     if not table:
         raise ValueError("scx_kf_allow_flags[] not found")
     op_groups: dict[str, list[str]] = {}
-    active = [True]
+    conds = CondStack(cfg)
     for line in table.group(1).splitlines():
         s = _strip_comments(line).strip()
-        if s.startswith("#if"):
-            active.append(active[-1] and cfg.eval_condition(s))
-        elif s.startswith("#else"):
-            v = active.pop()
-            active.append(active[-1] and not v)
-        elif s.startswith("#endif"):
-            active.pop()
-        elif active[-1]:
-            m = re.match(r"\[SCX_OP_IDX\((\w+)\)\]\s*=\s*([^,]+),", s)
-            if m:
-                op_groups[m.group(1)] = [g.strip() for g in m.group(2).split("|")]
+        if not s or conds.feed(s):
+            continue
+        # the last entry may have no comma after it
+        m = re.fullmatch(r"\[SCX_OP_IDX\((\w+)\)\]\s*=\s*([^,]+),?", s)
+        if not m:
+            raise ValueError(f"scx_kf_allow_flags[]: cannot read line {line.strip()!r}")
+        if conds.active:
+            op_groups[m.group(1)] = [g.strip() for g in m.group(2).split("|")]
+    if conds.frames:
+        raise ValueError("scx_kf_allow_flags[]: unbalanced #if")
     return var_set, group_of_var, op_groups
 
 
