@@ -64,6 +64,10 @@ PASSTHROUGH = {"spinlock_check"}
 
 PRIMITIVES = set(ACQUIRE) | set(RELEASE) | set(TRYLOCK) | ASSERT_HELD
 
+# Every kind of fact this module produces (see the module docstring).
+# The facts command only accepts these for --kinds.
+FACT_KINDS = ("call", "icall", "read", "write", "addr", "lock", "unlock", "trylock", "guard", "assert_held")
+
 # Tokens that start a region whose operand is never evaluated (only its type
 # is used). READ_ONCE/WRITE_ONCE/BUILD_BUG_ON put field accesses in these
 UNEVALUATED_KEYWORDS = {
