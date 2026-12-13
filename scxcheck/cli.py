@@ -17,6 +17,7 @@ python -m scxcheck facts destroy_dsq                        locks, reads and wri
 python -m scxcheck facts destroy_dsq --kinds lock unlock write
 python -m scxcheck callgraph scx_bpf_destroy_dsq
 python -m scxcheck callgraph scx_bpf_destroy_dsq --dot > destroy.dot
+python -m scxcheck contexts scx_bpf_select_cpu_dfl          locks held on entry, per context
 """
 
 def cmd_parse_check(a: argparse.Namespace) -> int:
@@ -99,6 +100,28 @@ def cmd_callgraph(a: argparse.Namespace) -> int:
         print(f"\n{len(g.functions)} functions reached, max depth {max(g.depth.values())}")
     return 0
 
+
+def cmd_contexts(a: argparse.Namespace) -> int:
+    """List the execution contexts (locks held on entry) of kfuncs."""
+    from .contexts import ALL, kfunc_contexts, parse_op_sites
+    from .inventory import build_inventory, sched_ext_ops
+
+    src = Path(a.src)
+    inv = build_inventory(src, Path(a.pre) / "kernel.config")
+    ops = sched_ext_ops((src / "ext_internal.h").read_text())
+    sites = parse_op_sites(src)
+    names = a.kfuncs or sorted(inv.kfuncs)
+    for name in names:
+        if name not in inv.kfuncs:
+            print(f"{name}: unknown kfunc", file=sys.stderr)
+            return 1
+        cm = kfunc_contexts(inv.kfuncs[name], sites, ops)
+        print(name)
+        for ctx, via in sorted(cm.items()):
+            held = ", ".join(ALL[ctx].held) or "nothing"
+            print(f"  {ctx:11} holds {held:22} via {', '.join(via)}")
+    return 0
+
 def main(argv: list[str] | None = None) -> int:
     
     p = argparse.ArgumentParser(prog="scxcheck", description=__doc__, epilog=EXAMPLES, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -130,6 +153,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--dot", action="store_true", help="print Graphviz instead of a tree")
     s.add_argument("kfunc", help="the function to start from, usually a kfunc")
     s.set_defaults(fn=cmd_callgraph)
+    ## execution contexts of kfuncs, using command contexts
+    s = sub.add_parser("contexts", help="execution contexts (locks held on entry) of kfuncs")
+    s.add_argument("--src", default=DEFAULT_SRC, help="folder with ext.c and ext_idle.c (default: kernel/src)")
+    s.add_argument("--pre", default=DEFAULT_PRE, help="folder with kernel.config (default: kernel/preprocessed)")
+    s.add_argument("kfuncs", nargs="*", help="kfunc names (default: all 59)")
+    s.set_defaults(fn=cmd_contexts)
 
 
     a = p.parse_args(argv)
