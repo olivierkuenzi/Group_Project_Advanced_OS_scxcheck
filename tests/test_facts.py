@@ -84,6 +84,10 @@ def test_lock_unlock_and_no_addr_noise(idioms):
 def test_assert_held(idioms):
     assert kinds(idioms("asserted"), "assert_held", "addr") == [("assert_held", "task.pi_lock")]
 
+def test_assert_held_v71_has_no_addr(idioms):
+    # v7.1 adds (void)(&l) after the check: a cast to void discards the value,
+    # so it is no access to the lock at all.
+    assert kinds(idioms("asserted_v71"), "assert_held", "addr") == [("assert_held", "task.pi_lock")]
 
 def test_lock_through_local_global_and_rcu(idioms):
     assert kinds(idioms("indirect_lock"), "lock", "unlock") == [
@@ -184,3 +188,11 @@ def test_no_function_local_fields(kernel):
         for x in fx.facts(prog.get(name)):
             if x.kind in ("read", "write", "addr"):
                 assert not x.target.startswith(name + "."), x
+
+def test_no_addr_at_lockdep_asserts(kernel):
+    # Every lockdep_assert_held() in v7.1 ends with (void)(&l); it must not show up as addr.
+    for name in ("nldsq_cursor_lost_task", "select_cpu_from_kfunc"):
+        f = facts_of(kernel, name)
+        asserts = {(x.loc.file, x.loc.line) for x in f if x.kind == "assert_held"}
+        assert asserts, name
+        assert [str(x) for x in f if x.kind == "addr" and (x.loc.file, x.loc.line) in asserts] == []
