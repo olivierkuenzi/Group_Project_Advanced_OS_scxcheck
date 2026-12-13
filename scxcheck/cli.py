@@ -19,6 +19,7 @@ python -m scxcheck callgraph scx_bpf_destroy_dsq
 python -m scxcheck callgraph scx_bpf_destroy_dsq --dot > destroy.dot
 python -m scxcheck contexts scx_bpf_select_cpu_dfl          locks held on entry, per context
 python -m scxcheck selfcheck                                check all lockdep assertions vs. computed locksets
+python -m scxcheck deferred scx_bpf_dsq_insert --target dispatch_enqueue --contexts
 """
 
 def cmd_parse_check(a: argparse.Namespace) -> int:
@@ -226,6 +227,49 @@ def cmd_selfcheck(a: argparse.Namespace) -> int:
     return 0 if not (verdicts["UNEXPLAINED"] or verdicts["UNBALANCED"] or verdicts["ANOMALY"]) or a.no_fail else 1
 
 
+def cmd_deferred(a: argparse.Namespace) -> int:
+    """Field-mediated edges from a kfunc to the functions that act on its request later."""
+    from .dataflow import check_asserts
+    from .session import Session
+
+    s = Session(a.src, a.pre)
+    d = s.deferred
+    edges = d.reaching(a.kfunc, a.target, a.errors) if a.target else d.edges(a.kfunc)
+    if not a.errors:
+        edges = [e for e in edges if e.kind == "request"]
+    print(f"{a.kfunc}: {len(edges)} deferred edges" + (f" whose consumer reaches {a.target}" if a.target else ""))
+    for e in edges:
+        print("  " + str(e))
+    incomplete = False
+    if a.contexts:
+        for consumer in sorted({e.consumer for e in edges}):
+            cc = d.consumer_context(consumer)
+            if not cc.complete:
+                incomplete = True
+                print(f"\n== {consumer}: locking context inference incomplete")
+                for diagnostic in cc.diagnostics:
+                    print(f"  {diagnostic.where}: {diagnostic.message}")
+                    if diagnostic.required:
+                        print("    required: " + " or ".join(diagnostic.required))
+                    if diagnostic.held:
+                        print("    held: " + ", ".join(diagnostic.held))
+                    if diagnostic.via:
+                        print("    path: " + " -> ".join(diagnostic.via))
+                for location in sorted(cc.capped):
+                    print(f"  {location}: state cap discarded path information")
+                continue
+            print(f"\n== {consumer}: callers must hold {{{', '.join(cc.held) or 'nothing'}}}")
+            for lock, why in cc.evidence.items():
+                for w in why:
+                    print(f"  {lock} because {w}")
+            for chain in cc.entry_chains:
+                print("  entry: " + " -> ".join(chain))
+            bad = [c for c in check_asserts(s.locksets, consumer, cc.result) if not c.ok]
+            for c in bad:
+                print(f"  {c.verdict}: {c.fn} {c.loc} needs {' or '.join(c.any_of)}")
+    return int(incomplete)
+
+
 def main(argv: list[str] | None = None) -> int:
     from .facts import FACT_KINDS
     
@@ -281,6 +325,15 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--pre", default=DEFAULT_PRE)
     s.add_argument("--no-fail", action="store_true", help="exit 0 even with unexplained results")
     s.set_defaults(fn=cmd_selfcheck)
+
+    s = sub.add_parser("deferred", help="deferred effects of a kfunc (field-mediated edges)")
+    s.add_argument("--src", default=DEFAULT_SRC)
+    s.add_argument("--pre", default=DEFAULT_PRE)
+    s.add_argument("--target", help="only edges whose consumer reaches this function (e.g. dispatch_enqueue)")
+    s.add_argument("--contexts", action="store_true", help="also infer each consumer's locking context")
+    s.add_argument("--errors", action="store_true", help="also show edges written only by the error/exit path")
+    s.add_argument("kfunc")
+    s.set_defaults(fn=cmd_deferred)
 
     a = p.parse_args(argv)
     return a.fn(a)
