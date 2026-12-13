@@ -22,7 +22,33 @@ from scxcheck.session import DEFAULT_PRE, Session
 
 # id: (description, anchor line before the target or None, old text, new text,
 #      invariant, kfunc, rule that must FAIL, context that must FAIL or None)
-MUTATIONS: dict[str, tuple] = {}
+MUTATIONS: dict[str, tuple] = {
+    "inv3-no-instance-check": (
+        "select_cpu_from_kfunc no longer checks task_rq(p) == scx_locked_rq()",
+        "} else if (scx_locked_rq()) {", "", "  if (0)",
+        "inv3", "scx_bpf_select_cpu_dfl", "3.2", "rq_locked",
+    ),
+    "inv3-no-pi-lock": (
+        "select_cpu_from_kfunc no longer takes p->pi_lock when nothing is held",
+        None, "irq_flags = _raw_spin_lock_irqsave(&p->pi_lock);", "irq_flags = 0;",
+        "inv3", "scx_bpf_select_cpu_dfl", "3.1", "unlocked",
+    ),
+    "inv3-leaked-pi-lock": (
+        "select_cpu_from_kfunc forgets to unlock p->pi_lock on exit",
+        None, "_raw_spin_unlock_irqrestore(&p->pi_lock, irq_flags);", "(void)irq_flags;",
+        "inv3", "scx_bpf_select_cpu_dfl", "3.6", "unlocked",
+    ),
+    "inv3-double-pi-lock": (
+        "select_cpu_from_kfunc skips in_select_cpu check and double-locks p->pi_lock",
+        None, "if (__this_rq()->scx.in_select_cpu) {", "if (0) {",
+        "inv3", "scx_bpf_select_cpu_dfl", "3.6", "select_cpu",
+    ),
+    "inv3-wrong-arg-task-ok": (
+        "select_cpu_from_kfunc calls scx_kf_arg_task_ok on the wrong task (not parameter p)",
+        "if (__this_rq()->scx.in_select_cpu) {", "", "  if (!scx_kf_arg_task_ok(sch, ((void *)0)))",
+        "inv3", "scx_bpf_select_cpu_dfl", "3.7", None,
+    ),
+}
 
 
 def mutate(text: str, anchor, old: str, new) -> str:
@@ -76,3 +102,15 @@ def test_mutations_preserve_lines(original):
     n = original.count("\n")
     for mid, (_, anchor, old, new, *_rest) in MUTATIONS.items():
         assert mutate(original, anchor, old, new).count("\n") == n, mid
+
+
+def test_j31_upstream_fix_resolves_violation(original, tmp_path):
+    """Applying Wanwu Li's upstream fix (scx_task_sched(p) -> sch) turns J31 from VIOLATED to HOLDS."""
+    old = 'scx_exit((scx_task_sched(p)), SCX_EXIT_ERROR, 0, "__scx_bpf_select_cpu_and() must be used");'
+    new = 'scx_exit((sch), SCX_EXIT_ERROR, 0, "__scx_bpf_select_cpu_and() must be used");'
+    assert mutate(original, None, old, new).count("\n") == original.count("\n")
+    s = mutated_session(tmp_path, [(None, old, new)], original)
+    inv3 = {i.id: i for i in all_invariants(s)}["inv3"]
+    v = Engine(s).check(inv3, "scx_bpf_select_cpu_and")
+    assert v.verdict == "HOLDS + RUNTIME"
+    assert not [c for c in v.checks if c.status == "FAIL"]
