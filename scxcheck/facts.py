@@ -534,6 +534,10 @@ class FactExtractor:
                             q = qp
                             continue
                         if qp.kind == K.CSTYLE_CAST_EXPR:
+                            if qp.type.spelling == "void":
+                                # (void)(&x) throws the address away: no access at all
+                                # lockdep_assert_held() ends with this in v7.1
+                                return
                             once = once or "volatile" in qp.type.spelling
                             q = qp
                             continue
