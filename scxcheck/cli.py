@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
@@ -16,7 +17,7 @@ python -m scxcheck inventory                                list the 59 kfuncs (
 python -m scxcheck facts destroy_dsq                        locks, reads and writes in one function
 python -m scxcheck facts destroy_dsq --kinds lock unlock write
 python -m scxcheck callgraph scx_bpf_destroy_dsq
-python -m scxcheck callgraph scx_bpf_destroy_dsq --dot > destroy.dot
+python -m scxcheck callgraph scx_bpf_destroy_dsq --dot --facts | dot -Tsvg > destroy.svg (get a graph)
 python -m scxcheck contexts scx_bpf_select_cpu_dfl          locks held on entry, per context
 python -m scxcheck selfcheck                                check all lockdep assertions vs. computed locksets
 """
@@ -89,13 +90,22 @@ def cmd_facts(a: argparse.Namespace) -> int:
             print("  " + str(fact))
     return rc
 
+GRAPHVIZ_HINT = """\
+note: to turn this into a picture, install Graphviz
+  Mac:           brew install graphviz
+  Ubuntu / WSL:  sudo apt install graphviz
+then run:  python -m scxcheck callgraph KFUNC --dot | dot -Tpng > graph.png"""
+
 def cmd_callgraph(a: argparse.Namespace) -> int:
-    from .callgraph import build_callgraph
+    from .callgraph import build_callgraph, fact_notes
 
     prog, fx = _program(a)
     g = build_callgraph(prog, fx, a.kfunc)
     if a.dot:
-        print(g.dot())
+        print(g.dot(fact_notes(g, prog, fx) if a.facts else None))
+        if shutil.which("dot") is None:
+            # a note on stderr, so that `--dot > graph.dot` still gets only the graph
+            print(GRAPHVIZ_HINT, file=sys.stderr)
     else:
         print(g.tree(max_depth=a.depth, show_boundary=a.boundary))
         print(f"\n{len(g.functions)} functions reached, max depth {max(g.depth.values())}")
@@ -256,6 +266,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--depth", type=int, default=99, help="only show this many levels")
     s.add_argument("--boundary", action="store_true", help="also show calls we do not follow (library code)")
     s.add_argument("--dot", action="store_true", help="print Graphviz instead of a tree")
+    s.add_argument("--facts", action="store_true", help="with --dot: list the locks and writes of each function in its box")
     s.add_argument("kfunc", help="the function to start from, usually a kfunc")
     s.set_defaults(fn=cmd_callgraph)
     ## execution contexts of kfuncs, using command contexts
@@ -283,6 +294,8 @@ def main(argv: list[str] | None = None) -> int:
     s.set_defaults(fn=cmd_selfcheck)
 
     a = p.parse_args(argv)
+    if a.cmd == "callgraph" and a.facts and not a.dot:
+        p.error("--facts only works with --dot")
     return a.fn(a)
 
 if __name__ == "__main__":

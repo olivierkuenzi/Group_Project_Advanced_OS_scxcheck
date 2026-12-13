@@ -96,17 +96,42 @@ class CallGraph:
         rec(self.root, 0, "  ")
         return "\n".join(lines)
 
-    def dot(self) -> str:
-        out = ["digraph callgraph {", '  rankdir=LR; node [shape=box, fontname="monospace"];']
-        for e in self.edges:
-            if e.kind == "call":
-                out.append(f'  "{e.caller}" -> "{e.callee}";')
-            elif e.kind == "primitive":
-                out.append(f'  "{e.callee}" [shape=ellipse, style=dashed];')
-                out.append(f'  "{e.caller}" -> "{e.callee}" [style=dashed];')
-        out.append("}")
-        return "\n".join(dict.fromkeys(out))
+    def dot(self, notes: dict[str, list[str]] | None = None) -> str:
+            """The graph in Graphviz format. With notes, each function's box also lists its notes"""
+            out = ["digraph callgraph {", '  rankdir=TB; node [shape=box, fontname="monospace"];']
+            for fn, lines in (notes or {}).items():
+                if lines:
+                    # \\l ends a left-aligned line in a Graphviz label
+                    label = "\\l".join([fn] + [f"  {l}" for l in lines]) + "\\l"
+                    out.append(f'  "{fn}" [label="{label}"];')
+            for e in self.edges:
+                if e.kind == "call":
+                    out.append(f'  "{e.caller}" -> "{e.callee}";')
+                elif e.kind == "primitive":
+                    out.append(f'  "{e.callee}" [shape=ellipse, style=dashed];')
+                    out.append(f'  "{e.caller}" -> "{e.callee}" [style=dashed];')
+            out.append("}")
+            return "\n".join(dict.fromkeys(out))
 
+# The facts we show on a node: the locks a function takes and the fields it writes.
+# Reads are left out because almost every function has many of them, and the box gets too big.
+NOTE_KINDS = {"lock": "locks", "trylock": "trylocks", "guard": "locks", "write": "writes"}
+MAX_NOTES = 6
+
+
+def fact_notes(graph: CallGraph, program: Program, facts: FactExtractor) -> dict[str, list[str]]:
+    """For each function in the graph: what it locks and writes, each once, in source order."""
+    notes = {}
+    for name in graph.functions:
+        fn = program.get(name)
+        assert fn is not None  # every function in the graph has a body
+        lines = list(dict.fromkeys(
+            f"{NOTE_KINDS[f.kind]} {f.target}" for f in facts.facts(fn) if f.kind in NOTE_KINDS
+        ))
+        if len(lines) > MAX_NOTES:
+            lines = lines[:MAX_NOTES] + [f"+{len(lines) - MAX_NOTES} more"]
+        notes[name] = lines
+    return notes
 
 def build_callgraph(program: Program, facts: FactExtractor, root: str) -> CallGraph:
     """
@@ -143,3 +168,4 @@ def build_callgraph(program: Program, facts: FactExtractor, root: str) -> CallGr
                     kind = "boundary"
                 g.edges.append(Edge(name, callee, f.loc.short, kind))
     return g
+
