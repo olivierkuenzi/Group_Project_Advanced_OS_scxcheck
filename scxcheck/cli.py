@@ -18,6 +18,7 @@ python -m scxcheck facts destroy_dsq --kinds lock unlock write
 python -m scxcheck callgraph scx_bpf_destroy_dsq
 python -m scxcheck callgraph scx_bpf_destroy_dsq --dot > destroy.dot
 python -m scxcheck contexts scx_bpf_select_cpu_dfl          locks held on entry, per context
+python -m scxcheck selfcheck                                check all lockdep assertions vs. computed locksets
 """
 
 def cmd_parse_check(a: argparse.Namespace) -> int:
@@ -190,6 +191,41 @@ def cmd_locks(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_selfcheck(a: argparse.Namespace) -> int:
+    """Check every lockdep assertion reached from every kfunc against the computed locksets."""
+    from collections import Counter
+
+    from .dataflow import check_asserts, check_balance
+    from .session import Session
+
+    s = Session(a.src, a.pre)
+    verdicts: Counter = Counter()
+    problems: dict[tuple, set] = {}
+    for name in sorted(s.inventory.kfuncs):
+        r = s.analyze(name)
+        for c in check_asserts(s.locksets, name, r):
+            verdicts[c.verdict] += 1
+            if c.verdict != "OK":
+                key = (c.verdict, c.fn, c.loc, c.justification or "")
+                problems.setdefault(key, set()).add(f"{name}[{c.ctx}] via {' -> '.join(c.via)}")
+        for ctx, h in check_balance(r):
+            verdicts["UNBALANCED"] += 1
+            problems.setdefault(("UNBALANCED", name, ctx, _held(h), ""), set()).add(name)
+        for an in r.anomalies:
+            verdicts["ANOMALY"] += 1
+            problems.setdefault(("ANOMALY", an.fn, an.loc, an.what, ""), set()).add(f"{name}[{an.ctx}]")
+    print("lockdep assertions reached from the kfuncs, per (kfunc, context, lockset):")
+    for v in ("OK", "JUSTIFIED", "UNEXPLAINED", "UNBALANCED", "ANOMALY"):
+        print(f"  {v:12} {verdicts.get(v, 0)}")
+    for (verdict, *rest, why), where in sorted(problems.items()):
+        print(f"\n{verdict}: {' | '.join(rest)}")
+        for w in sorted(where):
+            print(f"  from: {w}")
+        if why:
+            print(f"  why:  {why}")
+    return 0 if not (verdicts["UNEXPLAINED"] or verdicts["UNBALANCED"] or verdicts["ANOMALY"]) or a.no_fail else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     from .facts import FACT_KINDS
     
@@ -239,6 +275,12 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--path", action="store_true", help="also print one example path (branches taken) per lockset")
     s.add_argument("kfunc")
     s.set_defaults(fn=cmd_locks)
+
+    s = sub.add_parser("selfcheck", help="check all lockdep assertions against the computed locksets")
+    s.add_argument("--src", default=DEFAULT_SRC)
+    s.add_argument("--pre", default=DEFAULT_PRE)
+    s.add_argument("--no-fail", action="store_true", help="exit 0 even with unexplained results")
+    s.set_defaults(fn=cmd_selfcheck)
 
     a = p.parse_args(argv)
     return a.fn(a)
