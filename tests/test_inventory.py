@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from scxcheck.inventory import FILTER_RULES, build_inventory, check_filter_rules
+from scxcheck.inventory import FILTER_RULES, build_inventory, check_filter_rules, parse_filter, parse_kfunc_sets
+from scxcheck.kconfig import KConfig
 
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "kernel" / "src"
@@ -74,3 +75,64 @@ def test_filter_rule_guard_detects_kernel_change():
     broken = text.replace(FILTER_RULES["syscall"], "/* removed */")
     with pytest.raises(ValueError, match="syscall"):
         check_filter_rules(broken)
+
+######## elif case checks
+
+# A small copy of the kernel's scx_kf_allow_flags[] with every kind of #if branch.
+# The real table only has one #ifdef ... #endif, so a new #elif in a later kernel
+# must not be skipped without a word.
+FILTER_TABLE = """
+static const u32 scx_kf_allow_flags[] = {
+	[SCX_OP_IDX(enqueue)]	= SCX_KF_ALLOW_ENQUEUE,
+#if defined(CONFIG_A)
+	[SCX_OP_IDX(op_a)]	= SCX_KF_ALLOW_UNLOCKED,
+#elif defined(CONFIG_B)
+	[SCX_OP_IDX(op_b)]	= SCX_KF_ALLOW_UNLOCKED,
+#else
+	[SCX_OP_IDX(op_c)]	= SCX_KF_ALLOW_UNLOCKED,
+#endif
+	[SCX_OP_IDX(exit)]	= SCX_KF_ALLOW_UNLOCKED
+};
+
+int scx_kfunc_context_filter(const struct bpf_prog *prog, u32 kfunc_id)
+{
+	return 0;
+}
+"""
+
+
+@pytest.mark.parametrize(
+    "values, branch",
+    [({}, "op_c"), ({"CONFIG_A": "y"}, "op_a"), ({"CONFIG_B": "y"}, "op_b"), ({"CONFIG_A": "y", "CONFIG_B": "y"}, "op_a")],
+)
+def test_filter_table_takes_exactly_one_branch(values, branch):
+    _, _, op_groups = parse_filter(FILTER_TABLE, KConfig(values))
+    # exit has no comma after it (C allows that for the last entry), it must still be read
+    assert set(op_groups) == {"enqueue", branch, "exit"}
+
+
+def test_filter_table_rejects_lines_it_cannot_read():
+    broken = FILTER_TABLE.replace("[SCX_OP_IDX(op_c)]", "SCX_OP_IDX(op_c)")
+    with pytest.raises(ValueError, match="op_c"):
+        parse_filter(broken, KConfig({}))
+
+
+def test_kfunc_set_with_elif(tmp_path):
+    src = tmp_path / "set.c"
+    src.write_text(
+        "BTF_KFUNCS_START(set_x)\n"
+        "BTF_ID_FLAGS(func, always)\n"
+        "#ifdef CONFIG_A\n"
+        "BTF_ID_FLAGS(func, only_a)\n"
+        "#elif defined(CONFIG_B)\n"
+        "BTF_ID_FLAGS(func, only_b)\n"
+        "#else\n"
+        "BTF_ID_FLAGS(func, neither)\n"
+        "#endif\n"
+        "BTF_KFUNCS_END(set_x)\n"
+    )
+    enabled, disabled = parse_kfunc_sets(src, KConfig({"CONFIG_B": "y"}))
+    assert [e.name for e in enabled] == ["always", "only_b"]
+    assert [e.name for e in disabled] == ["only_a", "neither"]
+    only_b = enabled[1]
+    assert only_b.config_condition == "!(#ifdef CONFIG_A) && #elif defined(CONFIG_B)"
