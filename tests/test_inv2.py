@@ -124,15 +124,15 @@ void reenq_local(struct scx_sched *sch, struct rq *rq, struct task_struct *p)
         assert any(item.status == "FAIL" and "staging list" in item.what for item in result)
 
 
-def test_registered_inv2_justifies_only_named_open_premises():
+def test_registered_inv2_assumes_only_named_open_premises():
     accepted = inv2_flow.premise("R2", "A1", "counter", "the count bound is assumed")
     missing = inv2_flow.check("R9", "INCOMPLETE", "verifier", "source review missing")
     failed = replace(accepted, status="FAIL")
     justify = inv2.with_assumptions(lambda _: [accepted, missing, failed])
 
-    justified, remaining, violation = justify(None)
-    assert justified.status == "JUSTIFIED"
-    assert justified.justification == inv2.ASSUMPTIONS["A1"]
+    assumed, remaining, violation = justify(None)
+    assert assumed.status == "OK"
+    assert assumed.justification == inv2.ASSUMPTIONS["A1"]
     assert remaining == missing
     assert violation == failed
     assert accepted.status == "INCOMPLETE"
@@ -157,7 +157,7 @@ def test_inv2_verdicts(kernel_inv2):
     destroy = verdicts["scx_bpf_destroy_dsq"]
     assert [rule.id for rule in invariant.rules] == [f"R{number}" for number in range(1, 10)]
     assert any(c.rule == "R3" and c.status == "OK" for c in destroy.checks)
-    assert {c.reason_id for c in destroy.checks if c.status == "JUSTIFIED"} == {"A1", "A2", "A3", "A4"}
+    assert {c.reason_id for c in destroy.checks if c.status == "OK" and c.reason_id in inv2.ASSUMPTIONS} == {"A1", "A2", "A3", "A4"}
     assert any(c.rule == "R9" and c.status == "INCOMPLETE" and not c.reason_id for c in destroy.checks)
 
 
