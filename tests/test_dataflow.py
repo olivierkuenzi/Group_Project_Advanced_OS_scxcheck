@@ -177,6 +177,12 @@ def test_inv3_three_locking_cases(s):
     }
 
 
+def test_inv2_destroy_writes_id_under_dsq_lock(s):
+    r = s.analyze("scx_bpf_destroy_dsq")
+    got = locksets(s.locksets, r, "destroy_dsq", "write", "scx_dispatch_q.id")
+    assert got and all("scx_dispatch_q.lock" in h for _, h in got)
+
+
 def test_selfcheck_all_kfuncs(s):
     """Every lockdep assertion reached from every kfunc, against the computed locksets."""
     verdicts, unexplained = {}, set()
