@@ -85,6 +85,62 @@ def mutated_session(tmp_path, edits, original=None):
     return Session(pre=pre)
 
 
+# Invariant 1: each mutation breaks one piece of the snapshot mechanism
+MUTATIONS.update({
+    "inv1-iter-next-unlocked": (
+        "bpf_iter_scx_dsq_next steps the cursor without dsq->lock",
+        None, "= class_raw_spinlock_irqsave_constructor(&kit->dsq->lock)", None,
+        "inv1", "bpf_iter_scx_dsq_next", "1.2", None,
+    ),
+    "inv1-iter-any-dsq": (
+        "bpf_iter_scx_dsq_new accepts built-in DSQs",
+        None, "kit->dsq = find_user_dsq(sch, dsq_id);", "kit->dsq = find_global_dsq(sch, 0);",
+        "inv1", "bpf_iter_scx_dsq_new", "1.4", None,
+    ),
+    "inv1-stamp-no-increment": (
+        "dispatch_enqueue no longer increments dsq->seq (seq + 0)",
+        None, "= (dsq->seq + 1); } while (0);", "= (dsq->seq + 0); } while (0);",
+        "inv1", "scx_bpf_dsq_move", "1.7", None,
+    ),
+    "inv1-stamp-constant": (
+        "dispatch_enqueue stamps every task with 0 instead of dsq->seq",
+        None, " p->scx.dsq_seq = dsq->seq;", " p->scx.dsq_seq = 0;",
+        "inv1", "scx_bpf_dsq_move", "1.7", None,
+    ),
+    "inv1-step-args-swapped": (
+        "nldsq_cursor_next_task compares u32_before(p->scx.dsq_seq, cursor->priv)",
+        None, "u32_before(cursor->priv, p->scx.dsq_seq)), 0));", "u32_before(p->scx.dsq_seq, cursor->priv)), 0));",
+        "inv1", "bpf_iter_scx_dsq_next", "1.5", None,
+    ),
+    "inv1-lost-args-swapped": (
+        "nldsq_cursor_lost_task compares u32_before(p->scx.dsq_seq, cursor->priv)",
+        None, "|| u32_before(cursor->priv, p->scx.dsq_seq) ||", "|| u32_before(p->scx.dsq_seq, cursor->priv) ||",
+        "inv1", "scx_bpf_dsq_move", "1.5", None,
+    ),
+    "inv1-step-filter-negated": (
+        "nldsq_cursor_next_task loops while !u32_before(...): it skips the old tasks and returns the new ones",
+        None, "__builtin_expect(!!(u32_before(cursor->priv, p->scx.dsq_seq)), 0));",
+        "__builtin_expect(!!(!u32_before(cursor->priv, p->scx.dsq_seq)), 0));",
+        "inv1", "bpf_iter_scx_dsq_next", "1.5", None,
+    ),
+    "inv1-lost-filter-disabled": (
+        "nldsq_cursor_lost_task's comparison is neutralised with && 0",
+        None, "|| u32_before(cursor->priv, p->scx.dsq_seq) ||", "|| (u32_before(cursor->priv, p->scx.dsq_seq) && 0) ||",
+        "inv1", "scx_bpf_dsq_move", "1.5", None,
+    ),
+    "inv1-no-forward-move": (
+        "nldsq_cursor_next_task no longer moves the cursor on a forward walk",
+        None, "list_move(&cursor->node, &p->scx.dsq_list.node);", ";",
+        "inv1", "bpf_iter_scx_dsq_next", "1.6", None,
+    ),
+    "inv1-reverse-moves-task": (
+        "nldsq_cursor_next_task moves the task instead of the cursor on a reverse walk",
+        None, "list_move_tail(&cursor->node, &p->scx.dsq_list.node);", "list_move_tail(&p->scx.dsq_list.node, &cursor->node);",
+        "inv1", "bpf_iter_scx_dsq_next", "1.6", None,
+    ),
+})
+
+
 @pytest.mark.parametrize("mid", sorted(MUTATIONS))
 def test_mutation_is_caught(mid, original, tmp_path):
     desc, anchor, old, new, inv_id, kfunc, rule, ctx = MUTATIONS[mid]

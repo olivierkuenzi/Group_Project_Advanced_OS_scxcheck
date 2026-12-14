@@ -76,11 +76,17 @@ FORMAL = {
 RULE_TEXT = {
     "1.1": "Checks the DSQ lock class at enqueue stamp writes. On paths with dispatch_enqueue’s "
            "is_local flag set, checks the runqueue lock class instead.",
-    "1.2": "Checks the DSQ lock class at the iterator’s reads of cursor->priv and p->scx.dsq_seq.",
+    "1.2": "Checks the DSQ lock class at the reads of cursor->priv and p->scx.dsq_seq, in the iterator "
+           "step and in nldsq_cursor_lost_task().",
     "1.3": "Looks for a READ_ONCE snapshot read of dsq->seq and scans for later assignments to cursor->priv.",
     "1.4": "Checks that recognized call sources assigned to the iterator’s queue come from find_user_dsq().",
-    "1.5": "Looks for u32_before() on a line that also reads cursor->priv and p->scx.dsq_seq.",
-    "1.6": "Looks for a list move in the iterator step whose source line references cursor.",
+    "1.5": "Checks the comparison u32_before(cursor->priv, p->scx.dsq_seq): argument order, not negated or "
+           "neutralised, as the loop condition of the iterator step and as a return-true condition "
+           "of nldsq_cursor_lost_task().",
+    "1.6": "Checks that the iterator step moves the cursor next to the returned task: list_move_tail() on a "
+           "reverse walk, list_move() on a forward walk, with rev read from SCX_DSQ_ITER_REV.",
+    "1.7": "Checks that dsq->seq is only written as dsq->seq + 1 and that p->scx.dsq_seq copies the "
+           "incremented dsq->seq of the same queue.",
     "3.1": "Checks for the PI lock or runqueue lock class at reads of p->cpus_ptr and p->nr_cpus_allowed.",
     "3.2": "At matching affinity reads and the scx_select_cpu_dfl() call in select_cpu_from_kfunc(), "
            "checks the task-argument validation flag in select_cpu and the runqueue equality flag in rq_locked.",
