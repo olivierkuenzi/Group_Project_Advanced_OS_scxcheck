@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from scxcheck import cli
 from scxcheck.deferred import DeferredEdge
+from scxcheck.invariants import all_invariants
 from scxcheck.invariants.base import Check, FlagAt, FormalStatement, Invariant, LockAt, Rule, Runtime, Structural, Verdict
 from scxcheck.invariants.report import BUNDLED_COMMIT, J31_REASON, Build, explain, group, markdown
 
@@ -185,6 +186,18 @@ def test_metadata_and_recorded_runtime_evidence_use_selected_build(tmp_path):
     report = markdown(invs, results, Build.load(tmp_path, 20))
     assert "012345678901" in report and "8cd9520d35a6" not in report
     assert "Recorded VM evidence" not in report and "96,691" not in report
+
+
+def test_formal_metadata_covers_team_premises_and_keeps_runtime_result_out_of_rule():
+    inv1, inv2, inv3 = all_invariants(None)
+    assert "RCU read-side section" in inv1.formal.scope
+    assert "wraparound" in inv1.formal.notation and "allocation" in inv1.formal.notation
+    assert r"[t_0(q),t_1(q))" in inv2.formal.formula
+    assert "separate allocation" in inv2.formal.notation
+    assert r"\operatorname{rcuWithinPiLock}" in inv3.formal.formula
+    assert r"\operatorname{online}" in inv3.formal.formula
+    rule = next(r for r in inv3.rules if r.id == "3.4")
+    assert rule.test == "tests/runtime/p7_select_cpu_affinity"
 
 
 def test_inv2_assumptions_precede_rules_and_link_to_justified_evidence():
