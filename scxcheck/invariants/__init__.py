@@ -64,10 +64,12 @@ FORMAL = {
         r"a dereference of an LLC or NUMA topology mask under nested RCU, and CPU return. "
         "The team definition excludes systems without built-in idle tracking.",
         "The checkers implement narrower conditions. The static checks accept either the PI lock "
-        "or the runqueue lock class, check selected identity predicates for inherited locks, and "
-        "evaluate reached lockdep assertions. The runtime test checks membership in `p->cpus_ptr` "
-        "only for CPUs reported idle. The IRQ state, nesting, and wider CPU postconditions are "
-        "outside those checks.",
+        "or the runqueue lock class, check selected identity predicates for inherited locks before "
+        "affinity reads and scx_select_cpu_dfl(), evaluate reached lockdep assertions, verify BTF "
+        "entry flags (non-TRACING, KF_RCU, non-sleepable), check exit lock balance and absence of "
+        "PI-lock double-acquisition, and verify AST binding to parameter `p` plus `ops_cpu_valid()`. "
+        "The runtime test checks membership in `p->cpus_ptr` only for CPUs reported idle. The IRQ "
+        "state, nesting, and wider CPU postconditions are outside those checks.",
     ),
 }
 
@@ -80,11 +82,16 @@ RULE_TEXT = {
     "1.5": "Looks for u32_before() on a line that also reads cursor->priv and p->scx.dsq_seq.",
     "1.6": "Looks for a list move in the iterator step whose source line references cursor.",
     "3.1": "Checks for the PI lock or runqueue lock class at reads of p->cpus_ptr and p->nr_cpus_allowed.",
-    "3.2": "At matching affinity reads in select_cpu_from_kfunc(), checks the task-argument validation "
-           "flag in select_cpu and the runqueue equality flag in rq_locked.",
+    "3.2": "At matching affinity reads and the scx_select_cpu_dfl() call in select_cpu_from_kfunc(), "
+           "checks the task-argument validation flag in select_cpu and the runqueue equality flag in rq_locked.",
     "3.3": "Checks the required lock-class alternatives at reached lockdep assertions that name the PI lock.",
     "3.4": "Tests whether a CPU reported idle is in p->cpus_ptr.",
-    "3.5": "Checks select_cpu kfunc registration metadata for exclusion of BPF_PROG_TYPE_TRACING.",
+    "3.5": "Checks select_cpu kfunc registration metadata: excluded from BPF_PROG_TYPE_TRACING, "
+           "marked KF_RCU, and not KF_SLEEPABLE.",
+    "3.6": "Checks that select_cpu kfuncs preserve their entry lockset on all exits, have no unlock "
+           "anomalies, and never double-acquire task_struct.pi_lock.",
+    "3.7": "Checks the AST of select_cpu_from_kfunc() so all three locking cases bind to parameter p "
+           "and ops_cpu_valid() validates prev_cpu before affinity reads.",
 }
 
 

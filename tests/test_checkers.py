@@ -197,3 +197,39 @@ def test_report_rejects_lossy_state_cap(stages, existing, tmp_path, monkeypatch,
         assert status == 0
         assert output.err == ""
         assert out.read_text().startswith("# scxcheck — Invariant report\n")
+
+
+# ---------------------------------------------------------- inv3 (kernel) ---
+
+@pytest.fixture(scope="module")
+def inv3_verdicts():
+    s = Session()
+    eng = Engine(s)
+    inv3 = {i.id: i for i in invariants.all_invariants(s)}["inv3"]
+    return {k: eng.check(inv3, k) for k in s.inventory.kfuncs}
+
+
+def test_inv3_only_select_cpu_and_violates(inv3_verdicts):
+    bad = {k for k, v in inv3_verdicts.items() if v.verdict.startswith("VIOLATED")}
+    assert bad == {"scx_bpf_select_cpu_and"}
+    fails = {(c.rule, c.where, c.ctx) for c in inv3_verdicts["scx_bpf_select_cpu_and"].checks if c.status == "FAIL"}
+    assert fails == {
+        ("3.3", "scx_task_sched ext_internal.h:1396", "unlocked"),
+        ("3.3", "scx_task_sched ext_internal.h:1396", "syscall"),
+    }
+
+
+def test_inv3_instance_checks(inv3_verdicts):
+    v = inv3_verdicts["scx_bpf_select_cpu_dfl"]
+    ok = {c.ctx for c in v.checks if c.rule == "3.2" and c.status == "OK"}
+    assert ok == {"select_cpu", "rq_locked"}
+    assert any(c.rule == "3.2" and "call scx_select_cpu_dfl" in c.what for c in v.checks)
+    assert v.verdict == "HOLDS + RUNTIME"
+
+
+def test_inv3_tightened_rules_hold_on_dfl(inv3_verdicts):
+    v = inv3_verdicts["scx_bpf_select_cpu_dfl"]
+    ok_rules = {c.rule for c in v.checks if c.status == "OK"}
+    assert {"3.1", "3.2", "3.3", "3.5", "3.6", "3.7"} <= ok_rules
+    assert not [c for c in v.checks if c.status == "FAIL"]
+    assert len([c for c in v.checks if c.rule == "3.7" and c.status == "OK"]) == 6
