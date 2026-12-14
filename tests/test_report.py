@@ -384,3 +384,16 @@ def test_findings_merge_contexts_and_state_constant_columns_once():
     assert "| FAIL | syscall, unlocked | `rcu` |" in finding
     assert "| OK | rq_locked | `rcu`, `rq.__lock` |" in finding
     assert "| kfuncs |" not in finding
+
+
+def test_recorded_vm_evidence_names_test_files_without_doc_links():
+    build = Build(4096, version="7.1.0", arch="arm64", commit=BUNDLED_COMMIT, lockdep="enabled",
+                  prove_rcu=True, localversion="-p7-lockdep", sub_sched=True)
+    assert build.compatible_with_recorded_vm
+    runtime = Runtime("3.4", "Affinity", test="tests/runtime/p7_select_cpu_affinity")
+    invs = [Invariant("inv2", "Destruction", "", frozenset(), [Rule("R1", "Rule")]),
+            Invariant("inv3", "Affinity", "", frozenset(), [Rule("3.3", "Lock"), runtime])]
+    report = markdown(invs, {("root", inv.id): verdict("root", inv.id) for inv in invs}, build)
+    assert "Test: `tests/runtime/p7_destroy_dsq.c`." in report
+    assert "Test: `tests/runtime/p7_select_cpu_affinity.c`." in report
+    assert "09-runtime" not in report and ".md#" not in report and ".md)" not in report

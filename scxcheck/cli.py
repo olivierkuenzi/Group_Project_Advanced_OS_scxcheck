@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
-from os.path import relpath
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -341,8 +340,8 @@ def cmd_report(a: argparse.Namespace) -> int:
         print("Increase MAX_ELEMS in scxcheck/dataflow.py and rerun scxcheck report.", file=sys.stderr)
         return 1
     out = Path(a.out)
-    runtime_doc = Path(relpath(ROOT / "docs" / "09-runtime.md", out.parent)).as_posix()
-    build = Build.load(s.pre, MAX_ELEMS, runtime_doc)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    build = Build.load(s.pre, MAX_ELEMS)
     out.write_text(markdown(invs, verdicts, build), encoding="utf-8")
     print(f"wrote {a.out}")
     return 0

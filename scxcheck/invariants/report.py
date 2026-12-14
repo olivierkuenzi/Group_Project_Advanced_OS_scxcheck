@@ -34,7 +34,6 @@ class Build:
     compiler: str = ""
     lockdep: str = "unknown"
     prove_rcu: bool | None = None
-    runtime_doc: str = "09-runtime.md"
     localversion: str = ""
     sub_sched: bool = False
 
@@ -46,7 +45,7 @@ class Build:
                 and self.arch == "arm64" and self.lockdep == "enabled" and self.prove_rcu is True and self.sub_sched)
 
     @classmethod
-    def load(cls, pre: Path, state_limit: int, runtime_doc: str = "09-runtime.md") -> Build:
+    def load(cls, pre: Path, state_limit: int) -> Build:
         config = pre / "kernel.config"
         metadata = pre / "SOURCE_COMMIT"
         text = config.read_text() if config.is_file() else ""
@@ -69,7 +68,6 @@ class Build:
             values.get("CONFIG_CC_VERSION_TEXT", "").strip('"'),
             lockdep,
             values.get("CONFIG_PROVE_RCU") == "y" if text else None,
-            runtime_doc,
             localversion=values.get("CONFIG_LOCALVERSION", "").strip('"'),
             sub_sched=values.get("CONFIG_EXT_SUB_SCHED") == "y",
         )
@@ -499,7 +497,7 @@ def _render_findings(out: list[str], findings: dict[tuple, Finding], invs: list[
             out.extend([
                 "**Recorded VM evidence (2026-12-10)** — The syscall case of `p7_sub_select_cpu` triggered "
                 "the lockdep warning at `ext_internal.h:1398` on the recorded VM build. "
-                "[Runtime log and context](" + build.runtime_doc + "#j31-confirmed-p7_sub_select_cpu)",
+                "Test: `tests/runtime/p7_sub_select_cpu.c`.",
                 "",
             ])
 
@@ -601,8 +599,7 @@ def _render_rules(out: list[str], invs: list[Invariant], verdicts: dict, finding
                 "",
                 "**x86_64 VM (2026-12-13).** All three cases passed, including `p7_reuse`: the recreated "
                 "queue went from zero to one task before the move. The scheduler sources match the analyzed "
-                "ones byte for byte. [Case results and run conditions]("
-                + build.runtime_doc + "#inv2-p7_destroy_dsq)",
+                "ones byte for byte. Test: `tests/runtime/p7_destroy_dsq.c`.",
                 "",
             ])
         if inv.id == "inv3" and build.compatible_with_recorded_vm and any(
@@ -611,8 +608,7 @@ def _render_rules(out: list[str], invs: list[Invariant], verdicts: dict, finding
             out.extend([
                 "**Recorded VM test for " + _rule_link("3.4") + " (2026-12-10)** — `p7_select_cpu_affinity` observed "
                 "96,691 idle returns from the selectors tested in `ops.select_cpu()`, with zero "
-                "outside `p->cpus_ptr`. [Runtime conditions and sample](" + build.runtime_doc
-                + "#rule-34-p7_select_cpu_affinity)",
+                "outside `p->cpus_ptr`. Test: `tests/runtime/p7_select_cpu_affinity.c`.",
                 "",
             ])
         _structural_evidence(out, verdicts, inv, findings)

@@ -163,7 +163,7 @@ The checkers implement narrower conditions. The static checks accept either the 
 | OK | rq_locked | `rcu`, `rq.__lock` |
 | OK | select_cpu | `rcu`, `task_struct.pi_lock` |
 
-**Recorded VM evidence (2026-12-10)** — The syscall case of `p7_sub_select_cpu` triggered the lockdep warning at `ext_internal.h:1398` on the recorded VM build. [Runtime log and context](09-runtime.md#j31-confirmed-p7_sub_select_cpu)
+**Recorded VM evidence (2026-12-10)** — The syscall case of `p7_sub_select_cpu` triggered the lockdep warning at `ext_internal.h:1398` on the recorded VM build. Test: `tests/runtime/p7_sub_select_cpu.c`.
 
 <a name="3-rules"></a>
 ## 3. Rules
@@ -223,7 +223,7 @@ Rules describe the checks evaluated by the analyzer. The formal statements inclu
 
 **Arm64 VM (2026-12-10).** `p7_inuse` observed refusal of nonempty destruction and `p7_gone` observed a lookup miss after removal.
 
-**x86_64 VM (2026-12-13).** All three cases passed, including `p7_reuse`: the recreated queue went from zero to one task before the move. The scheduler sources match the analyzed ones byte for byte. [Case results and run conditions](09-runtime.md#inv2-p7_destroy_dsq)
+**x86_64 VM (2026-12-13).** All three cases passed, including `p7_reuse`: the recreated queue went from zero to one task before the move. The scheduler sources match the analyzed ones byte for byte. Test: `tests/runtime/p7_destroy_dsq.c`.
 
 <a name="structural-inv2"></a>
 #### Shared Inv2 evidence
@@ -302,7 +302,7 @@ Rules describe the checks evaluated by the analyzer. The formal statements inclu
 | <a name="rule-3-6"></a>3.6 | LockDiscipline | Checks that select_cpu kfuncs preserve their entry lockset on all exits, have no unlock anomalies, and never double-acquire task_struct.pi_lock. |
 | <a name="rule-3-7"></a>3.7 | Structural | Checks the AST of select_cpu_from_kfunc() so all three locking cases bind to parameter p and ops_cpu_valid() validates prev_cpu before affinity reads. |
 
-**Recorded VM test for [3.4](#rule-3-4) (2026-12-10)** — `p7_select_cpu_affinity` observed 96,691 idle returns from the selectors tested in `ops.select_cpu()`, with zero outside `p->cpus_ptr`. [Runtime conditions and sample](09-runtime.md#rule-34-p7_select_cpu_affinity)
+**Recorded VM test for [3.4](#rule-3-4) (2026-12-10)** — `p7_select_cpu_affinity` observed 96,691 idle returns from the selectors tested in `ops.select_cpu()`, with zero outside `p->cpus_ptr`. Test: `tests/runtime/p7_select_cpu_affinity.c`.
 
 <a name="structural-inv3"></a>
 #### Shared Inv3 evidence
