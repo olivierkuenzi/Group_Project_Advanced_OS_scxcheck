@@ -17,6 +17,44 @@ from scxcheck.session import Session
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
+# ---------------------------------------------------------- inv1 (kernel) ---
+
+@pytest.fixture(scope="module")
+def inv1_verdicts():
+    s = Session()
+    eng = Engine(s)
+    inv1 = {i.id: i for i in invariants.all_invariants(s)}["inv1"]
+    return {k: eng.check(inv1, k) for k in s.inventory.kfuncs}
+
+
+def test_inv1_holds_everywhere(inv1_verdicts):
+    by = {}
+    for k, v in inv1_verdicts.items():
+        by.setdefault(v.verdict, set()).add(k)
+    assert set(by) == {"HOLDS", "N/A"}
+    assert {"bpf_iter_scx_dsq_new", "bpf_iter_scx_dsq_next", "scx_bpf_dsq_insert"} <= by["HOLDS"]
+
+
+def test_inv1_iterator_step_is_checked(inv1_verdicts):
+    v = inv1_verdicts["bpf_iter_scx_dsq_next"]
+    ok = {c.rule for c in v.checks if c.status == "OK"}
+    assert {"1.2", "1.3", "1.4", "1.5", "1.6", "1.7"} <= ok
+
+
+def test_inv1_value_rules_cover_both_comparisons_and_both_moves(inv1_verdicts):
+    v = inv1_verdicts["bpf_iter_scx_dsq_next"]
+    where = {(c.rule, c.where.split()[0]) for c in v.checks if c.status == "OK"}
+    assert {("1.5", "nldsq_cursor_next_task"), ("1.5", "nldsq_cursor_lost_task")} <= where
+    assert len([c for c in v.checks if c.rule == "1.6" and c.status == "OK"]) == 3
+    assert {c.where.split()[0] for c in v.checks if c.rule == "1.7"} == {"dispatch_enqueue"}
+
+
+def test_inv1_lost_task_comparison_is_under_dsq_lock(inv1_verdicts):
+    v = inv1_verdicts["scx_bpf_dsq_move"]
+    lost = [c for c in v.checks if c.rule == "1.2" and c.where.startswith("nldsq_cursor_lost_task")]
+    assert lost and all(c.status == "OK" for c in lost)
+
+
 # ---------------------------------------------------------------- engine ---
 
 # A path rule on the deferred fixture: enqueue() writes dsq.nr under dsq.lock.
