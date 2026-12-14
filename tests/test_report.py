@@ -82,7 +82,7 @@ def test_linked_report_matrix_shared_reasons_and_structural_only():
     verdicts = {(name, inv.id): verdict(name, inv.id, "N/A") for name in names for inv in invs}
     verdicts["create", "inv2"] = verdict("create", "inv2", checks=(ex, structural))
     fallback = observation(
-        "2.3", status="JUSTIFIED", reason_id="global-dsq-fallback",
+        "2.3", status="OK", reason_id="global-dsq-fallback",
         justification="The target switches to a built-in DSQ.",
         origin_kind="deferred", consumer="dequeue", ctx="via:dequeue",
         entry_locks=("rq.__lock",), via=("dequeue", "check"),
@@ -94,7 +94,7 @@ def test_linked_report_matrix_shared_reasons_and_structural_only():
     for name in ("z_insert", "a_insert"):
         edges = (DeferredEdge(name, "request", [], "dequeue", []), DeferredEdge(name, "other", [], "followed_only", []))
         verdicts[name, "inv2"] = verdict(
-            name, "inv2", "JUSTIFIED", checks=(normal, fallback, local, structural), edges=edges,
+            name, "inv2", checks=(normal, fallback, local, structural), edges=edges,
         )
     fail = observation("3.3", status="FAIL", ctx="syscall", held=("rcu",), requirements=("rq.__lock", "task_struct.pi_lock"))
     verdicts["selector", "inv3"] = verdict("selector", "inv3", "VIOLATED", checks=(fail,), runtime=(runtime,))
@@ -107,13 +107,12 @@ def test_linked_report_matrix_shared_reasons_and_structural_only():
     assert sum(line.count("|") - 2 for line in lines) == 177
     assert lines[0].startswith("| `a_insert`")
     assert "[**VIOLATED + RUNTIME**](#evidence-selector)" in report
-    assert "| Inv3 | 1 | 0 | 1 | 57 | 2 |" in report
-    assert "| Inv2 | 1 | 2 | 0 | 56 | 0 |" in report
-    assert "## 2. Findings" in report and "**1 violation · 2 justifications**" in report
-    assert report.count("## J1 — Global DSQ fallback") == 1
-    assert report.count("[J1 · Global DSQ fallback](#finding-j1)") == 2
-    assert report.count("The target switches to a built-in DSQ.") == 1
-    assert "Manual reasoning" in report
+    assert "| Inv3 | 1 | 1 | 57 | 2 |" in report
+    assert "| Inv2 | 3 | 0 | 56 | 0 |" in report
+    assert "JUSTIFIED" not in report
+    assert "## 2. Findings" in report and "**1 violation · 2 verified routes**" in report
+    assert report.count("## R1 — Global DSQ fallback") == 1
+    assert report.count("[R1 · Global DSQ fallback](#finding-r1)") == 2
     assert "structural checks only" not in report and "EXEMPT" in report
     assert "[Inv2 structural evidence](#structural-inv2)" in report
     assert "### `unused_00`" not in report
@@ -125,11 +124,11 @@ def test_linked_report_matrix_shared_reasons_and_structural_only():
     assert set(re.findall(r"\]\(#([^)]+)\)", report)) <= set(anchors)
 
 
-def test_verified_fallback_keeps_its_link_without_a_justified_verdict():
+def test_verified_fallback_keeps_its_link():
     inv = Invariant("inv2", "Destruction", "", frozenset(), [Rule("2.3", "Check fallback")])
     checked_route = observation("2.3", reason_id="global-dsq-fallback", what="Checks the replacement DSQ")
     report = markdown([inv], {("insert", "inv2"): verdict("insert", "inv2", checks=(checked_route,))}, Build(4096))
-    assert "**0 violations · 0 justifications · 1 verified route**" in report
+    assert "**0 violations · 1 verified route**" in report
     assert "[R1 · Global DSQ fallback](#finding-r1)" in report
     assert "[HOLDS](#evidence-insert)" in report
     assert "Manual reasoning" not in report
@@ -200,19 +199,19 @@ def test_formal_metadata_covers_team_premises_and_keeps_runtime_result_out_of_ru
     assert rule.test == "tests/runtime/p7_select_cpu_affinity"
 
 
-def test_inv2_assumptions_precede_rules_and_link_to_justified_evidence():
+def test_inv2_assumptions_precede_rules_and_link_to_assumed_evidence():
     inv2 = Invariant("inv2", "Destruction", "", frozenset(), [Rule("R2", "Count"), Rule("R9", "Lifetime")],
                     assumptions={"A1": "The count fits.", "A3": "The reader finishes before free."})
     checked = [Check(rule.id, "OK", "fixture", "checked", origin_kind="structural")
                for rule in inv2.rules]
     checked.extend((
-        Check("R2", "JUSTIFIED", "count", "the bound is a premise", reason_id="A1",
+        Check("R2", "OK", "count", "the bound is a premise", reason_id="A1",
               origin_kind="structural"),
-        Check("R9", "JUSTIFIED", "deferred pop", "last use remains open", reason_id="A3",
+        Check("R9", "OK", "deferred pop", "last use remains open", reason_id="A3",
               origin_kind="structural"),
         Check("R9", "OK", "verifier", "audited", origin_kind="structural", witness_kind="source-review"),
     ))
-    results = {("root", "inv2"): verdict("root", "inv2", "JUSTIFIED", checks=checked)}
+    results = {("root", "inv2"): verdict("root", "inv2", checks=checked)}
     report = markdown([inv2], results, Build(4096))
     rules = report.split("## 3. Rules")[1].split("## 4. Evidence by kfunc")[0]
 
@@ -220,9 +219,8 @@ def test_inv2_assumptions_precede_rules_and_link_to_justified_evidence():
     assert "Unconditional verdict" not in rules
     assert rules.index("#### Proof assumptions") < rules.index("| Rule |")
     assert all(f"**{identifier}**" in rules for identifier in inv2.assumptions)
-    assert "| JUSTIFIED | [A1](#inv2-assumption-a1) |" in rules
-    assert "| JUSTIFIED | [A3](#inv2-assumption-a3) |" in rules
-    assert "**Open obligation** — last use remains open." in report
+    assert "| HOLDS | [A1](#inv2-assumption-a1) |" in rules
+    assert "| HOLDS | [A3](#inv2-assumption-a3) |" in rules
     assert "| Source review | audited |" in rules
 
     checked.append(Check("R9", "INCOMPLETE", "verifier", "review missing", origin_kind="structural"))
@@ -270,7 +268,7 @@ def test_markdown_keeps_same_site_lock_and_flag_requirements_with_their_contexts
 def test_shared_reason_preserves_observation_owners_requirements_and_unresolved_paths():
     inv = Invariant("inv2", "Destruction", "", frozenset(), [Rule("2.3", "Ordering")])
     first = observation(
-        "2.3", status="JUSTIFIED", reason_id="global-dsq-fallback", justification="The shared explanation.",
+        "2.3", status="OK", reason_id="global-dsq-fallback", justification="The shared explanation.",
         origin_kind="deferred", origin="request a", consumer="consume", ctx="producer_a_ctx",
         requirements=("first requirement",), held=("rq.__lock",), entry_locks=("initial_a",),
         via=("consumer", "first_witness"), flags=(("path_condition", 1),),
@@ -281,7 +279,7 @@ def test_shared_reason_preserves_observation_owners_requirements_and_unresolved_
     diagnostic = replace(first, rule="", status="INCOMPLETE", reason_id="", justification="", held=(),
                          what="Unable to infer the entry state", requirements=("missing stage",))
     results = {
-        ("a", "inv2"): verdict("a", "inv2", "JUSTIFIED", checks=(first,)),
+        ("a", "inv2"): verdict("a", "inv2", checks=(first,)),
         ("b", "inv2"): verdict("b", "inv2", "INCOMPLETE", checks=(second, diagnostic)),
     }
     report = markdown([inv], results, Build(4096))

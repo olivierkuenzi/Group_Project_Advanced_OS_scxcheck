@@ -11,11 +11,10 @@ from .base import Check, Invariant, LockAt, Lockdep, Runtime, Verdict, static_ve
 
 BUNDLED_COMMIT = "8cd9520d35a6c38db6567e97dd93b1f11f185dc6"
 J31_REASON = "lockdep:scx_task_sched:ext_internal.h:1396"
-STATIC_STATUSES = ("HOLDS", "JUSTIFIED", "VIOLATED", "INCOMPLETE", "N/A")
-STATUS_ORDER = {"FAIL": 0, "INCOMPLETE": 1, "JUSTIFIED": 2, "OK": 3, "EXEMPT": 4}
+STATIC_STATUSES = ("HOLDS", "VIOLATED", "INCOMPLETE", "N/A")
+STATUS_ORDER = {"FAIL": 0, "INCOMPLETE": 1, "OK": 2, "EXEMPT": 3}
 FINDING_LABELS = {
     "V": "violation",
-    "J": "justification",
     "R": "verified route",
     "U": "unresolved obligation",
 }
@@ -322,8 +321,6 @@ def _obligation(check: Check) -> tuple:
 def _finding_key(invariant: str, check: Check) -> tuple | None:
     if check.status == "FAIL":
         prefix = "V"
-    elif check.status == "JUSTIFIED":
-        prefix = "J"
     elif check.status == "OK" and check.reason_id in SHARED_ROUTES:
         prefix = "R"
     elif check.status == "INCOMPLETE" and check.reason_id:
@@ -452,7 +449,7 @@ def _render_findings(out: list[str], findings: dict[tuple, Finding], invs: list[
     pieces = [
         f"{totals[prefix]} {label}{'s' if totals[prefix] != 1 else ''}"
         for prefix, label in FINDING_LABELS.items()
-        if prefix in {"V", "J"} or prefix in totals
+        if prefix == "V" or prefix in totals
     ]
     _section(out, "2-findings", "2. Findings")
     out.extend([
@@ -464,7 +461,7 @@ def _render_findings(out: list[str], findings: dict[tuple, Finding], invs: list[
                            if identifier == inv.id and v.static_status != "N/A"} for inv in invs}
     for finding in findings.values():
         names = sorted({name for name, _ in finding.checks})
-        status = {"V": "VIOLATED", "J": "JUSTIFIED", "R": "OK", "U": "INCOMPLETE"}[finding.prefix]
+        status = {"V": "VIOLATED", "R": "OK", "U": "INCOMPLETE"}[finding.prefix]
         out.extend([
             _anchor(finding.target),
             f"### {finding.id} — {finding.title}", "",
@@ -474,7 +471,7 @@ def _render_findings(out: list[str], findings: dict[tuple, Finding], invs: list[
         descriptions = {_rule_what(check) for _, check in finding.checks}
         reasons = {c.justification for _, c in finding.checks}
         description_label = "Open obligation" if finding.premise or finding.prefix == "U" else "Analyzer evidence"
-        reason_label = "Manual reasoning" if finding.prefix == "J" else "Checked route"
+        reason_label = "Checked route"
         if len(descriptions) == 1:
             out.extend([f"**{description_label}** — {next(iter(descriptions))}.", ""])
         if finding.premise:
@@ -533,8 +530,7 @@ def _render_results(out: list[str], invs: list[Invariant], verdicts: dict, names
     ))
     legend = [
         ("HOLDS", "Applicable static checks passed or had explicit exemptions within the analysis model and its stated assumptions."),
-        ("JUSTIFIED", "The verdict relies on a documented manual justification of a case the analysis cannot rule out."),
-        ("VIOLATED", "A static check failed without a matching justification."),
+        ("VIOLATED", "A static check failed."),
         ("N/A", "Scope analysis found no applicable direct or deferred effect or expected entry point."),
         ("+ RUNTIME", "An independent property requires runtime validation. This column overlaps the static outcomes."),
     ]
@@ -557,7 +553,7 @@ def _assumption_anchor(invariant: str, identifier: str) -> str:
 def _rules_with_assumptions(out: list[str], inv: Invariant, verdicts: dict) -> None:
     checks = [c for (_, identifier), v in verdicts.items() if identifier == inv.id for c in v.checks]
     conditional = static_verdict_of(checks, True, [])
-    if conditional in ("HOLDS", "JUSTIFIED"):
+    if conditional == "HOLDS":
         conditional = "HOLDS under the stated assumptions"
     out.extend([
         f"**Conditional verdict — {conditional}.**",
