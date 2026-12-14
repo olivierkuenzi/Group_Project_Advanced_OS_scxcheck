@@ -102,41 +102,18 @@ RULE_TEXT = {
 
 
 def all_invariants(session, *, kernel_tree=None):
+    from .inv1_iterator import INV1
+    from .inv2_destroy import make as make_inv2
+    from .inv3_select_cpu import INV3
+
     return [
         replace(
             inv,
             formal=FORMAL[inv.id],
             rules=[_report_rule(rule) for rule in inv.rules],
         )
-        for inv in _checkers(session, kernel_tree)
+        for inv in (INV1, make_inv2(session, kernel_tree), INV3)
     ]
-
-
-def _checkers(session, kernel_tree):
-    # each invariant's checker module is added at step 8; until then a missing one is skipped
-    out = []
-    try:
-        from .inv1_iterator import INV1
-    except ModuleNotFoundError as error:
-        if error.name != __name__ + ".inv1_iterator":
-            raise
-    else:
-        out.append(INV1)
-    try:
-        from .inv2_destroy import make as make_inv2
-    except ModuleNotFoundError as error:
-        if error.name != __name__ + ".inv2_destroy":
-            raise
-    else:
-        out.append(make_inv2(session, kernel_tree))
-    try:
-        from .inv3_select_cpu import INV3
-    except ModuleNotFoundError as error:
-        if error.name != __name__ + ".inv3_select_cpu":
-            raise
-    else:
-        out.append(INV3)
-    return out
 
 
 def _report_rule(rule):
