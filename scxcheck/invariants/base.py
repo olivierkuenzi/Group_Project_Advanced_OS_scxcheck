@@ -28,6 +28,7 @@ VIOLATED    some check FAILs without a justification
 INCOMPLETE  an applicable obligation lacks enough evidence
 JUSTIFIED   no unexplained FAIL, at least one JUSTIFIED
 HOLDS       the applicable static checks pass or have explicit exemptions
+            (a check resting on a named proof assumption counts as passed)
 (+ RUNTIME  appended when a runtime rule applies)
 """
 

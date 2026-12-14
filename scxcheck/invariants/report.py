@@ -532,8 +532,8 @@ def _render_results(out: list[str], invs: list[Invariant], verdicts: dict, names
         align=("---", *("---:" for _ in columns), "---:"),
     ))
     legend = [
-        ("HOLDS", "Applicable static checks passed or had explicit exemptions within the analysis model."),
-        ("JUSTIFIED", "The verdict relies on a documented justification or an explicit proof assumption."),
+        ("HOLDS", "Applicable static checks passed or had explicit exemptions within the analysis model and its stated assumptions."),
+        ("JUSTIFIED", "The verdict relies on a documented manual justification of a case the analysis cannot rule out."),
         ("VIOLATED", "A static check failed without a matching justification."),
         ("N/A", "Scope analysis found no applicable direct or deferred effect or expected entry point."),
         ("+ RUNTIME", "An independent property requires runtime validation. This column overlaps the static outcomes."),
@@ -557,8 +557,8 @@ def _assumption_anchor(invariant: str, identifier: str) -> str:
 def _rules_with_assumptions(out: list[str], inv: Invariant, verdicts: dict) -> None:
     checks = [c for (_, identifier), v in verdicts.items() if identifier == inv.id for c in v.checks]
     conditional = static_verdict_of(checks, True, [])
-    if conditional == "JUSTIFIED":
-        conditional = "HOLDS under the stated assumptions (JUSTIFIED in the kfunc results)"
+    if conditional in ("HOLDS", "JUSTIFIED"):
+        conditional = "HOLDS under the stated assumptions"
     out.extend([
         f"**Conditional verdict — {conditional}.**",
         "",
