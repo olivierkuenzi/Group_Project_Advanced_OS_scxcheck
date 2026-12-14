@@ -1,0 +1,110 @@
+
+[ 5788.272265] vm unknown: p7-marker-p7_select_cpu_affinity
+[ 5788.352213] vm kernel: sched_ext: BPF scheduler "p7_affinity" enabled
+[ 5793.109210] vm kernel: sched_ext: BPF scheduler "p7_affinity" disabled (unregistered from user space)
+[ 5793.128171] vm unknown: p7-marker-p7_dsq_iter_snapshot
+[ 5793.208227] vm kernel: sched_ext: BPF scheduler "p7_iter" enabled
+[ 5798.088219] vm kernel: sched_ext: BPF scheduler "p7_iter" disabled (unregistered from user space)
+[ 5798.104230] vm unknown: p7-marker-p7_destroy_dsq
+[ 5798.192293] vm kernel: sched_ext: BPF scheduler "p7_inuse" enabled
+[ 5798.209301] vm kernel: sched_ext: BPF scheduler "p7_inuse" disabled (runtime error)
+[ 5798.209390] vm kernel: sched_ext: p7_inuse: attempting to destroy in-use dsq 0x0000000000007101 (nr=1)
+[ 5798.209424] vm kernel:    scx_exit+0x4c/0x74
+[ 5798.209462] vm kernel:    destroy_dsq+0xc0/0x580
+[ 5798.209479] vm kernel:    scx_bpf_destroy_dsq+0x80/0xe4
+[ 5798.209512] vm kernel:    bpf_prog_6f2e45814ea11584_p7inuse_dispatch+0xbc/0x128
+[ 5798.209542] vm kernel:    bpf__sched_ext_ops_dispatch+0x60/0x90
+[ 5798.209556] vm kernel:    do_pick_task_scx+0x3ec/0x7cc
+[ 5798.209568] vm kernel:    pick_task_scx+0x14/0x20
+[ 5798.209597] vm kernel:    __schedule+0x568/0x11fc
+[ 5798.209637] vm kernel:    schedule+0x4c/0xcc
+[ 5798.209659] vm kernel:    syslog_print+0x14c/0x330
+[ 5798.209689] vm kernel:    do_syslog+0x130/0x454
+[ 5798.209712] vm kernel:    kmsg_read+0x4c/0x68
+[ 5798.209734] vm kernel:    proc_reg_read+0x7c/0x104
+[ 5798.209761] vm kernel:    vfs_read+0xd8/0x2b0
+[ 5798.209786] vm kernel:    ksys_read+0x78/0xec
+[ 5798.209810] vm kernel:    __arm64_sys_read+0x1c/0x28
+[ 5798.209836] vm kernel:    invoke_syscall+0x48/0xf4
+[ 5798.209859] vm kernel:    el0_svc_common+0x80/0xd8
+[ 5798.209895] vm kernel:    do_el0_svc+0x1c/0x28
+[ 5798.209921] vm kernel:    el0_svc+0x58/0x1d4
+[ 5798.209939] vm kernel:    el0t_64_sync_handler+0x84/0x12c
+[ 5798.209959] vm kernel:    el0t_64_sync+0x198/0x19c
+[ 5799.080148] vm kernel: sched_ext: BPF scheduler "p7_gone" enabled
+[ 5799.096197] vm kernel: sched_ext: BPF scheduler "p7_gone" disabled (runtime error)
+[ 5799.096231] vm kernel: sched_ext: p7_gone: non-existent DSQ 0x7102
+[ 5799.096265] vm kernel:    scx_exit+0x4c/0x74
+[ 5799.096281] vm kernel:    find_dsq_for_dispatch+0x108/0x188
+[ 5799.096306] vm kernel:    do_enqueue_task+0x404/0x594
+[ 5799.096342] vm kernel:    enqueue_task_scx+0x2a8/0x350
+[ 5799.096369] vm kernel:    ttwu_do_activate+0xe4/0x208
+[ 5799.096397] vm kernel:    try_to_wake_up+0x308/0x428
+[ 5799.096463] vm kernel:    wake_up_q+0x6c/0xcc
+[ 5799.096490] vm kernel:    futex_wake+0x158/0x1ac
+[ 5799.096517] vm kernel:    do_futex+0x144/0x1bc
+[ 5799.096542] vm kernel:    __arm64_sys_futex+0x134/0x180
+[ 5799.096573] vm kernel:    invoke_syscall+0x48/0xf4
+[ 5799.096603] vm kernel:    el0_svc_common+0x8c/0xd8
+[ 5799.096626] vm kernel:    do_el0_svc+0x1c/0x28
+[ 5799.096640] vm kernel:    el0_svc+0x58/0x1d4
+[ 5799.096656] vm kernel:    el0t_64_sync_handler+0x84/0x12c
+[ 5799.096676] vm kernel:    el0t_64_sync+0x198/0x19c
+[ 5800.048189] vm unknown: p7-marker-p7_sub_select_cpu
+[ 5800.118906] vm kernel: sched_ext: BPF scheduler "p7_root" enabled
+[ 5800.118979] vm kernel: sched_ext: BPF sub-scheduler "p7_sub" enabled
+[ 5800.119000] vm kernel: 
+[ 5800.119029] vm kernel: =============================
+[ 5800.119050] vm kernel: WARNING: suspicious RCU usage
+[ 5800.119079] vm kernel: 7.1.0-p7-lockdep #2 Not tainted
+[ 5800.119120] vm kernel: -----------------------------
+[ 5800.119252] vm kernel: kernel/sched/ext_internal.h:1398 suspicious rcu_dereference_protected() usage!
+[ 5800.119806] vm kernel: 
+                                                           other info that might help us debug this:
+[ 5800.119836] vm kernel: 
+                                                           rcu_scheduler_active = 2, debug_locks = 1
+[ 5800.119856] vm kernel: 3 locks held by runner/26789:
+[ 5800.119888] vm kernel:  #0: ffffba28ad3de730 (rcu_tasks_trace_srcu_struct){....}-{0:0}, at: rcu_try_lock_acquire+0x0/0x44
+[ 5800.119927] vm kernel:  #1: ffffba28ad3de670 (rcu_read_lock){....}-{1:3}, at: rcu_lock_acquire+0x0/0x44
+[ 5800.119942] vm kernel:  #2: ffffba28ad3de670 (rcu_read_lock){....}-{1:3}, at: rcu_lock_acquire+0x0/0x3c
+[ 5800.119969] vm kernel: 
+                                                           stack backtrace:
+[ 5800.119986] vm kernel: CPU: 5 UID: 0 PID: 26789 Comm: runner Kdump: loaded Not tainted 7.1.0-p7-lockdep #2 PREEMPT 
+[ 5800.120113] vm kernel: Hardware name: QEMU QEMU Virtual Machine, BIOS 0.0.0 02/06/2015
+[ 5800.120148] vm kernel: Sched_ext: p7_root (enabled+all), task: runnable_at=+0ms
+[ 5800.120168] vm kernel: Call trace:
+[ 5800.120182] vm kernel:  show_stack+0x18/0x24 (C)
+[ 5800.120200] vm kernel:  __dump_stack+0x28/0x38
+[ 5800.120223] vm kernel:  dump_stack_lvl+0x74/0xa4
+[ 5800.120244] vm kernel:  dump_stack+0x18/0x24
+[ 5800.120261] vm kernel:  lockdep_rcu_suspicious+0x134/0x1cc
+[ 5800.120283] vm kernel:  scx_task_sched+0x8c/0xa0
+[ 5800.120309] vm kernel:  scx_bpf_select_cpu_and+0x180/0x19c
+[ 5800.120331] vm kernel:  bpf_prog_247e88fd96889b3e_p7_call_select_cpu_and+0x98/0x110
+[ 5800.120349] vm kernel:  bpf_prog_run_pin_on_cpu+0xa0/0x1e0
+[ 5800.120372] vm kernel:  bpf_prog_test_run_syscall+0xfc/0x15c
+[ 5800.121567] vm kernel:  bpf_prog_test_run+0xd4/0x13c
+[ 5800.121597] vm kernel:  __sys_bpf+0x428/0x504
+[ 5800.121609] vm kernel:  __arm64_sys_bpf+0x24/0x34
+[ 5800.121625] vm kernel:  invoke_syscall+0x48/0xf4
+[ 5800.121652] vm kernel:  el0_svc_common+0x8c/0xd8
+[ 5800.121679] vm kernel:  do_el0_svc+0x1c/0x28
+[ 5800.121696] vm kernel:  el0_svc+0x58/0x1d4
+[ 5800.121716] vm kernel:  el0t_64_sync_handler+0x84/0x12c
+[ 5800.121738] vm kernel:  el0t_64_sync+0x198/0x19c
+[ 5800.140900] vm kernel: sched_ext: BPF scheduler "p7_root" disabled (runtime error)
+[ 5800.140925] vm kernel: sched_ext: p7_root: __scx_bpf_select_cpu_and() must be used
+[ 5800.140958] vm kernel:    scx_exit+0x4c/0x74
+[ 5800.140969] vm kernel:    scx_bpf_select_cpu_and+0x194/0x19c
+[ 5800.140980] vm kernel:    bpf_prog_247e88fd96889b3e_p7_call_select_cpu_and+0x98/0x110
+[ 5800.141010] vm kernel:    bpf_prog_run_pin_on_cpu+0xa0/0x1e0
+[ 5800.141036] vm kernel:    bpf_prog_test_run_syscall+0xfc/0x15c
+[ 5800.141048] vm kernel:    bpf_prog_test_run+0xd4/0x13c
+[ 5800.141058] vm kernel:    __sys_bpf+0x428/0x504
+[ 5800.141074] vm kernel:    __arm64_sys_bpf+0x24/0x34
+[ 5800.141088] vm kernel:    invoke_syscall+0x48/0xf4
+[ 5800.141116] vm kernel:    el0_svc_common+0x8c/0xd8
+[ 5800.141128] vm kernel:    do_el0_svc+0x1c/0x28
+[ 5800.141140] vm kernel:    el0_svc+0x58/0x1d4
+[ 5800.141160] vm kernel:    el0t_64_sync_handler+0x84/0x12c
+[ 5800.141182] vm kernel:    el0t_64_sync+0x198/0x19c
