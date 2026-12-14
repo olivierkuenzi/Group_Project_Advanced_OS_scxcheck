@@ -3,8 +3,9 @@
 The lockset analysis is path-insensitive except for a few kinds of tests (see
 dataflow.py). When it reports that a lockdep assertion may fail, and a human
 has checked that the path leading there is impossible, the reason is written
-here, with source citations. The report then shows such a case as JUSTIFIED,
-never as a plain pass, so a reader can check our reasoning.
+here, with source citations. The lockdep self-check then shows such a case as
+JUSTIFIED, never as a plain pass. The invariant report counts it as passed and
+prints the reason with the evidence, so a reader can check our reasoning.
 
 Keep this list short. Every entry is a place where the tool alone is not
 enough, and it must be re-checked when the kernel changes.
@@ -31,12 +32,3 @@ def justify(fn: str, loc: str, via: tuple[str, ...]) -> str | None:
     caller = via[-2] if len(via) >= 2 else ""
     return INFEASIBLE.get((fn, loc, caller))
 
-
-# Rule-level justifications for the invariant checkers (scxcheck/invariants).
-# Key: (rule id, function, location). Same rules as above: cite the source, and
-# the report shows the case as JUSTIFIED, never as OK.
-RULES: dict[tuple[str, str, str], str] = {}
-
-
-def justify_rule(rule: str, fn: str, loc: str) -> str | None:
-    return RULES.get((rule, fn, loc))

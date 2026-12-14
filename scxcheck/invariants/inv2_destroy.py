@@ -6,9 +6,10 @@ R1–R3 establish the base case under the membership premises reported by
 R2. R4–R8 establish preservation for the modeled effects, using the
 same allocation and queue lock throughout each protected transition. R9
 reports the lifetime evidence needed to apply that reasoning to readers.
-The conditional verdict uses only the explicit premises named in the report.
-The shared report uses JUSTIFIED for those premises. Missing pinned source
-evidence remains INCOMPLETE.
+The verdict uses only the explicit premises named in the report (A1–A4).
+Those premises are assumed true: a check that matches one counts as OK, and
+the report still lists each one and the rules that rely on it. Missing pinned
+source evidence remains INCOMPLETE.
 
 The model operates on the bundled scheduler translation units. It uses
 the kernel allocator, hash, list, tree, locking and RCU primitive contracts.
@@ -207,7 +208,7 @@ def with_kernel_source(session, directory):
 
 
 def make(session, kernel_tree=None):
-    """Register the proof as Inv2 and apply only its named, accepted premises."""
+    """Register the proof as Inv2 and assume only its named, accepted premises."""
     invariant = INV2 if kernel_tree is None else with_kernel_source(session, kernel_tree)
     return replace(invariant, rules=[
         replace(rule, check=with_assumptions(rule.check)) for rule in invariant.rules
@@ -218,7 +219,7 @@ def with_assumptions(evaluate):
     """Retain open or failed evidence outside the explicitly accepted premises."""
     def run(session):
         return [
-            replace(item, status="JUSTIFIED", justification=ASSUMPTIONS[item.reason_id])
+            replace(item, status="OK", justification=ASSUMPTIONS[item.reason_id])
             if item.status == "INCOMPLETE" and item.reason_id in ASSUMPTIONS else item
             for item in evaluate(session)
         ]

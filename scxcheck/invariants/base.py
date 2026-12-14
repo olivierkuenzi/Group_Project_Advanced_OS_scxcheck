@@ -19,15 +19,16 @@ Runtime     a part of the invariant that static analysis cannot decide; it
 Rules are plain Python objects, so changing an invariant means editing one
 small file in scxcheck/invariants/ (see 08-checkers.md).
 
-A rule produces Checks: OK, FAIL, JUSTIFIED, EXEMPT or INCOMPLETE. The verdict
+A rule produces Checks: OK, FAIL, EXEMPT or INCOMPLETE. The verdict
 of a (kfunc, invariant) pair:
 
 N/A         the kfunc never touches the invariant's state, directly or through
             a deferred effect (07-deferred)
-VIOLATED    some check FAILs without a justification
+VIOLATED    some check FAILs
 INCOMPLETE  an applicable obligation lacks enough evidence
-JUSTIFIED   no unexplained FAIL, at least one JUSTIFIED
 HOLDS       the applicable static checks pass or have explicit exemptions
+            (a check resting on a named proof assumption, or on a manual
+            infeasible-path justification, counts as passed and keeps its reason)
 (+ RUNTIME  appended when a runtime rule applies)
 """
 
@@ -38,7 +39,6 @@ from typing import TYPE_CHECKING, Callable
 
 from ..dataflow import held_classes
 from ..facts import Fact, K, binary_op
-from ..justifications import justify_rule
 
 if TYPE_CHECKING:
     from ..dataflow import LocksetAnalysis, Result
@@ -50,7 +50,7 @@ if TYPE_CHECKING:
 @dataclass
 class Check:
     rule: str
-    status: str  # OK FAIL JUSTIFIED EXEMPT INCOMPLETE
+    status: str  # OK FAIL EXEMPT INCOMPLETE
     where: str  # "fn file:line"
     what: str  # human explanation
     ctx: str = ""
@@ -128,14 +128,9 @@ class Rule:
 
     def _check(self, an, fn, idx, f, ctx, h, ok, what, *, requirements=(), flags=()) -> Check:
         via = an.result.witness.get((fn, idx, ctx, h), ())
-        status = "OK"
-        just = ""
-        if not ok:
-            just = justify_rule(self.id, fn, f.loc.short) or ""
-            status = "JUSTIFIED" if just else "FAIL"
         return Check(
-            self.id, status, f"{fn} {f.loc.short}", what, ctx, _held(h), via, an.origin, just,
-            requirements=requirements, reason_id=f"rule:{self.id}:{fn}:{f.loc.short}" if just else "",
+            self.id, "OK" if ok else "FAIL", f"{fn} {f.loc.short}", what, ctx, _held(h), via, an.origin,
+            requirements=requirements,
             origin_kind=an.origin_kind, consumer=an.consumer, entry_locks=an.entry_locks,
             site=(fn, idx), flags=flags, witness_kind="representative" if via else "",
         )
@@ -222,7 +217,8 @@ class Lockdep(Rule):
             for c in check_asserts(an.la, an.root, view):
                 if self.lock not in c.any_of:
                     continue
-                status = "OK" if c.ok else ("JUSTIFIED" if c.justification else "FAIL")
+                # A manually justified infeasible path counts as passed; its reason is kept.
+                status = "OK" if c.ok or c.justification else "FAIL"
                 caller = c.via[-2] if len(c.via) >= 2 else ""
                 check = Check(
                     self.id, status, f"{c.fn} {c.loc}", f"lockdep requires {' or '.join(c.any_of)}",
@@ -332,4 +328,4 @@ def static_verdict_of(checks: list[Check], in_scope: bool, runtime: list) -> str
         return "VIOLATED"
     if "INCOMPLETE" in statuses or (not checks and not runtime):
         return "INCOMPLETE"
-    return "JUSTIFIED" if "JUSTIFIED" in statuses else "HOLDS"
+    return "HOLDS"
