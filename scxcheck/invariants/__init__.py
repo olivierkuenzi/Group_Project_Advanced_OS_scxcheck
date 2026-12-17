@@ -87,6 +87,20 @@ RULE_TEXT = {
            "reverse walk, list_move() on a forward walk, with rev read from SCX_DSQ_ITER_REV.",
     "1.7": "Checks that dsq->seq is only written as dsq->seq + 1 and that p->scx.dsq_seq copies the "
            "incremented dsq->seq of the same queue.",
+    "2.1": "Checks the DSQ lock class at writes of dsq->id. init_dsq() is exempt: it writes a fresh "
+           "allocation before the queue is published in the hash.",
+    "2.2": "Checks the order in destroy_dsq(): DSQ lock, read of dsq->nr, rhashtable_remove_fast(), "
+           "dsq->id = SCX_DSQ_INVALID, unlock, with no unlock before the write and a dsq->nr branch "
+           "that jumps past it.",
+    "2.3": "Checks that the only writers of dsq->id are init_dsq() and destroy_dsq(), and that "
+           "destroy_dsq() writes only SCX_DSQ_INVALID.",
+    "2.4": "Checks that dispatch_enqueue() reads dsq->id after taking the DSQ lock, that an "
+           "SCX_DSQ_INVALID queue is replaced by the locked find_global_dsq() queue, and that every "
+           "link of the task comes after that check.",
+    "2.5": "Checks that init_dsq() zeroes the queue, that only dsq_inc_nr() and dsq_dec_nr() write "
+           "dsq->nr, and that each of their callers also links or unlinks the task.",
+    "2.6": "Checks that destroy_dsq() marks the queue inside rcu_read_lock() and then hands it to "
+           "IRQ work, and that the IRQ work frees it with call_rcu().",
     "3.1": "Checks for the PI lock or runqueue lock class at reads of p->cpus_ptr and p->nr_cpus_allowed.",
     "3.2": "At matching affinity reads and the scx_select_cpu_dfl() call in select_cpu_from_kfunc(), "
            "checks the task-argument validation flag in select_cpu and the runqueue equality flag in rq_locked.",
@@ -101,9 +115,9 @@ RULE_TEXT = {
 }
 
 
-def all_invariants(session, *, kernel_tree=None):
+def all_invariants(session=None):
     from .inv1_iterator import INV1
-    from .inv2_destroy import make as make_inv2
+    from .inv2_destroy import INV2
     from .inv3_select_cpu import INV3
 
     return [
@@ -112,7 +126,7 @@ def all_invariants(session, *, kernel_tree=None):
             formal=FORMAL[inv.id],
             rules=[_report_rule(rule) for rule in inv.rules],
         )
-        for inv in (INV1, make_inv2(session, kernel_tree), INV3)
+        for inv in (INV1, INV2, INV3)
     ]
 
 

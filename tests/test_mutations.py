@@ -141,6 +141,51 @@ MUTATIONS.update({
 })
 
 
+# Invariant 2: each mutation breaks one piece of the destroy / enqueue / free mechanism
+MUTATIONS.update({
+    "inv2-no-count-guard": (
+        "destroy_dsq no longer refuses a queue that still has tasks",
+        None, " if (dsq->nr) {", " if (0) {",
+        "inv2", "scx_bpf_destroy_dsq", "2.2", None,
+    ),
+    "inv2-unlock-before-invalid": (
+        "destroy_dsq drops dsq->lock before writing SCX_DSQ_INVALID",
+        None, " dsq->id = SCX_DSQ_INVALID;", " _raw_spin_unlock_irqrestore(&dsq->lock, flags); dsq->id = SCX_DSQ_INVALID;",
+        "inv2", "scx_bpf_destroy_dsq", "2.2", None,
+    ),
+    "inv2-stray-id-writer": (
+        "reenq_user resets dsq->id: the ID no longer stays INVALID",
+        None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); dsq->id = 0;",
+        "inv2", "scx_bpf_dsq_reenq", "2.3", None,
+    ),
+    "inv2-no-invalid-check": (
+        "dispatch_enqueue no longer checks for a destroyed queue",
+        None, "if (__builtin_expect(!!(dsq->id == SCX_DSQ_INVALID), 0)) {", "if (__builtin_expect(!!(0), 0)) {",
+        "inv2", "scx_bpf_dsq_insert", "2.4", None,
+    ),
+    "inv2-no-fallback": (
+        "dispatch_enqueue keeps a destroyed queue instead of switching to the global DSQ",
+        None, "   dsq = find_global_dsq(sch, task_cpu(p));", "   (void)dsq;",
+        "inv2", "scx_bpf_dsq_insert", "2.4", None,
+    ),
+    "inv2-no-zero-init": (
+        "init_dsq no longer zeroes the new queue, so nr does not start at 0",
+        None, "memset(dsq, 0, sizeof(*dsq));", "(void)dsq;",
+        "inv2", "scx_bpf_create_dsq", "2.5", None,
+    ),
+    "inv2-stray-count-writer": (
+        "reenq_user writes dsq->nr outside dsq_inc_nr / dsq_dec_nr",
+        None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); dsq->nr = 0;",
+        "inv2", "scx_bpf_dsq_reenq", "2.5", None,
+    ),
+    "inv2-free-without-rcu": (
+        "the free IRQ work frees the queue directly instead of after an RCU grace period",
+        None, "call_rcu(&dsq->rcu, free_dsq_rcufn);", "free_dsq_rcufn(&dsq->rcu);",
+        "inv2", "scx_bpf_destroy_dsq", "2.6", None,
+    ),
+})
+
+
 @pytest.mark.parametrize("mid", sorted(MUTATIONS))
 def test_mutation_is_caught(mid, original, tmp_path):
     desc, anchor, old, new, inv_id, kfunc, rule, ctx = MUTATIONS[mid]

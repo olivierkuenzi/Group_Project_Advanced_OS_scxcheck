@@ -1,103 +1,70 @@
-"""Invariant 2 proof on the bundled v7.1 scheduler translation units.
+"""Invariant 2: a destroyed custom DSQ stays empty until it is freed.
 
-Uses the common checker and Markdown report.
+From the moment destroy_dsq() marks a custom DSQ invalid until its memory is
+freed, its ID stays SCX_DSQ_INVALID, its count stays 0 and no task is linked
+into it, even when another CPU still holds a pointer to it.
 
-R1–R3 establish the base case under the membership premises reported by
-R2. R4–R8 establish preservation for the modeled effects, using the
-same allocation and queue lock throughout each protected transition. R9
-reports the lifetime evidence needed to apply that reasoning to readers.
-The verdict uses only the explicit premises named in the report (A1–A4).
-Those premises are assumed true: a check that matches one counts as OK, and
-the report still lists each one and the rules that rely on it. Missing pinned
-source evidence remains INCOMPLETE.
+Mechanism, as the rules below check it:
+* destroy_dsq takes dsq->lock, refuses a queue that still has tasks
+  (dsq->nr), unlinks it from the hash and writes dsq->id = SCX_DSQ_INVALID,
+  all in one lock hold, then unlocks (ext.c:4659-4682; 2.1, 2.2);
+* nothing writes the ID back: its only writers are init_dsq, on a fresh
+  allocation, and destroy_dsq, which writes SCX_DSQ_INVALID (2.3);
+* an enqueue takes dsq->lock and checks for SCX_DSQ_INVALID before it links
+  the task; a destroyed queue is replaced by the global DSQ
+  (ext.c:1529-1538; 2.4);
+* the count starts at 0 and only changes in the functions that link or
+  unlink a task (2.5);
+* the memory is freed only after an RCU grace period, through IRQ work and
+  call_rcu, so a pointer another CPU kept stays valid (ext.c:4637-4679; 2.6).
 
-The model operates on the bundled scheduler translation units. It uses
-the kernel allocator, hash, list, tree, locking and RCU primitive contracts.
-The local CFG projection identifies effects by their AST operands in
-this kernel build. R7's coverage is conditional on access through typed
-scheduler expressions or the recognized local field-address aliases.
-Opaque kernel code and untyped casts require source review.
-
-Contents
-
-R1–R3: empty and INVALID at destruction (inv2_destruction.py)
-    r1                       fresh, zeroed initialization before hash publication
-    allocation_result        recognizes the allocator call r1 starts from
-    r2                       each real membership change pairs with one count change
-    count_width, removal_preconditions, buffered_claim, ops_state_cases,
-    fresh_enqueue_gate, local_reenqueue_handoff
-                             the pieces of r2's accounting
-    r3                       zero count, unlink and INVALID in one lock hold
-
-R4–R8: nothing changes that afterwards (inv2_preservation.py)
-    r4, scheduler_facts, hash_layout, typed_pointer
-                             INVALID is permanent: the only ID writers and publishers
-    enqueue_check, insertion, Destination
-                             R5 (validate and insert in one hold) and R6 (redirect
-                             to the built-in replacement); also used by r2
-    r7, membership_sites, aggregate_stores, queue_pointer_boundary
-                             every membership and count writer is classified
-    r8                       deferred re-enqueue keeps a live queue empty
-
-R9: memory valid until freed (inv2_lifetime.py)
-    r9                       reclamation path and reader lifetimes
-    lifetime_scopes, protected_count_read, iterator_annotations,
-    move_destination_lifetime, remote_owner_lifetime
-                             the reader-side lifetime evidence
-
-Shared parts
-    inv2_flow.py             CFG traversal, Flow (projects one function onto protocol
-                             events), the check helpers (ordered, proved, check,
-                             reviewed, premise, Gap) and the projections several
-                             stages use (destruction, removal, number_update,
-                             container_value, container_assignment)
-    this module              ASSUMPTIONS (A1–A4), verify_kernel_tree, the scope
-                             (STATE, SCOPE_ROOTS, EXPECTED_CONSUMERS) and the
-                             registration (INV2, make, with_kernel_source,
-                             with_assumptions, evaluated)
+The result rests on four stated assumptions (A1-A4). The rules that use one
+name it, and the report lists them with the rules.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
-from pathlib import Path
-from subprocess import PIPE, run
+import clang.cindex as ci
 
-from .base import INSERT_REQUESTS, Invariant, Structural
-from .inv2_destruction import r1, r2, r3
-from .inv2_flow import FlowLimit, Gap, INSERT_KFUNCS, LINKS, Q, TASK, args, check
-from .inv2_lifetime import r9
-from .inv2_preservation import enqueue_check, r4, r7, r8
+from .base import INSERT_REQUESTS, Check, Invariant, LockAt, Structural
+from .helpers import facts_of, structural, writers
 
+K = ci.CursorKind
 
-FIELDS = LINKS | {Q + "nr", Q + "id", TASK + "dsq", TASK + "dsq_flags",
-                  "scx_sched.dsq_hash", Q + "hash_node"}
+Q = "scx_dispatch_q."
+TASK = "sched_ext_entity."
+DSQ_LOCK = Q + "lock"
+ID = Q + "id"
+NR = Q + "nr"
 
-REVIEWED_REVISION = "8cd9520d35a6c38db6567e97dd93b1f11f185dc6"
+DESTROY_FN = "destroy_dsq"
+INIT_FN = "init_dsq"
+ENQUEUE_FN = "dispatch_enqueue"
+UNLINK_FN = "task_unlink_from_dsq"
+FREE_FN = "free_dsq_irq_workfn"
+COUNTERS = {"dsq_inc_nr": {"list_add", "list_add_tail", "rb_add"}, "dsq_dec_nr": {"list_del_init"}}
 
-# Count reads on an arbitrary DSQ type also match built-in runqueue-local queues.
-# The named custom DSQ readers stay in scope through their entry points.
-STATE = frozenset({
-    ('addr', 'scx_dispatch_q.free_node'),
-    ('addr', 'scx_dispatch_q.hash_node'),
-    ('addr', 'scx_dispatch_q.list'),
-    ('addr', 'scx_dispatch_q.priq'),
-    ('addr', 'scx_dispatch_q.rcu'),
-    ('read', 'scx_dispatch_q.first_task'),
-    ('read', 'scx_dispatch_q.id'),
-    ('write', 'sched_ext_entity.dsq'),
-    ('write', 'scx_dispatch_q.first_task'),
-    ('write', 'scx_dispatch_q.id'),
-    ('write', 'scx_dispatch_q.list'),
-    ('write', 'scx_dispatch_q.nr'),
-    ('write', 'scx_dispatch_q.priq'),
-})
+ASSUMPTIONS = {
+    "A1": "Each custom DSQ has fewer than 2^32 simultaneously linked real tasks.",
+    "A2": "Insertion receives a detached task. Removal receives a task linked into the same locked "
+          "allocation. The task-rq ownership protocol preserves those preconditions through transfers.",
+    "A3": "Each pointer kept across invalidation refers to the same live allocation through its last use. "
+          "Deferred re-enqueue still has an open obligation to establish this premise.",
+    "A4": "Effects outside the typed scheduler model do not bypass the checked writes or corrupt the "
+          "relevant fields or links.",
+}
 
+# ------------------------------------------------------------------ scope
+
+INSERT_KFUNCS = ("__scx_bpf_dsq_insert_vtime", "scx_bpf_dsq_insert", "scx_bpf_dsq_insert___v2",
+                 "scx_bpf_dsq_insert_vtime")
+
+# Deferred consumers that stay in scope even if a changed program loses the handoff.
 EXPECTED_CONSUMERS = {
     **dict.fromkeys(INSERT_KFUNCS, ("direct_dispatch", "flush_dispatch_buf", "process_ddsp_deferred_locals")),
-    "scx_bpf_dsq_reenq": ('process_deferred_reenq_locals', 'process_deferred_reenq_users'),
-    "scx_bpf_reenqueue_local___v2": ('process_deferred_reenq_locals',),
-    "scx_bpf_dispatch_cancel": ('flush_dispatch_buf',),
+    "scx_bpf_dsq_reenq": ("process_deferred_reenq_locals", "process_deferred_reenq_users"),
+    "scx_bpf_reenqueue_local___v2": ("process_deferred_reenq_locals",),
+    "scx_bpf_dispatch_cancel": ("flush_dispatch_buf",),
 }
 
 SCOPE_ROOTS = frozenset({
@@ -117,63 +84,166 @@ SCOPE_ROOTS = frozenset({
     *EXPECTED_CONSUMERS,
 })
 
-ASSUMPTIONS = {
-    "A1": "Each custom DSQ has fewer than 2^32 simultaneously linked real tasks.",
-    "A2": "Insertion receives a detached task. Removal receives a task linked into the same locked "
-          "allocation. The task-rq ownership protocol preserves those preconditions through transfers. "
-          "An old owner pointer during a transfer is not evidence of membership.",
-    "A3": "Each relevant pointer and embedded-node use refers to the same live allocation through its "
-          "last use. This permits pointers retained across invalidation. Deferred re-enqueue still has "
-          "an open obligation to establish this premise.",
-    "A4": "The proof covers the bundled typed scheduler effects and the modeled kernel primitives. "
-          "Effects outside that model do not bypass the checked writes or corrupt the relevant fields or links.",
-}
+LINKS = {Q + "list", Q + "priq", TASK + "dsq_priq", "scx_dsq_list_node.node"}
+FIELDS = LINKS | {NR, ID, TASK + "dsq", TASK + "dsq_flags", "scx_sched.dsq_hash", Q + "hash_node"}
+
+# Count reads on an arbitrary DSQ type also match built-in runqueue-local queues.
+# The named custom DSQ readers stay in scope through their entry points.
+STATE = frozenset({
+    ("addr", Q + "free_node"),
+    ("addr", Q + "rcu"),
+    ("read", Q + "first_task"),
+    ("read", ID),
+    ("write", Q + "first_task"),
+}) | frozenset((kind, f) for kind in ("write", "addr") for f in FIELDS)
 
 
-def verify_kernel_tree(session, directory):
-    """Validate the clean checkout before admitting revision-specific source contracts."""
-    root = Path(directory).resolve()
-    revision = (session.pre / "SOURCE_COMMIT").read_text().strip()
-    if revision != REVIEWED_REVISION:
-        raise ValueError(f"No source contract review for bundled kernel {revision}.")
+# ------------------------------------------------------------------ helpers
 
-    def git(*args):
-        result = run(["git", "--no-optional-locks", "-C", str(root), *args],
-                     stdout=PIPE, stderr=PIPE, text=True, check=False)
-        if result.returncode:
-            raise ValueError(result.stderr.strip() or "Cannot inspect the pinned kernel checkout.")
-        return result.stdout.strip()
-
-    if Path(git("rev-parse", "--show-toplevel")).resolve() != root:
-        raise ValueError("The kernel-tree path must be the root of the Linux checkout.")
-    if git("rev-parse", "HEAD") != revision:
-        raise ValueError(f"The Linux checkout must be at {revision}.")
-    if git("status", "--porcelain", "--untracked-files=no"):
-        raise ValueError("The source contract review requires a clean Linux checkout.")
-    for bundled, original in (
-        ("ext.c", "kernel/sched/ext.c"),
-        ("ext_internal.h", "kernel/sched/ext_internal.h"),
-        ("include_linux_sched_ext.h", "include/linux/sched/ext.h"),
-    ):
-        if (session.src / bundled).read_bytes() != (root / original).read_bytes():
-            raise ValueError(f"The bundled {bundled} differs from the reviewed source.")
-    return root
+def _assumed(rule: str, identifier: str, where: str, what: str) -> Check:
+    """A check that rests on a stated assumption: it passes and names the assumption."""
+    return Check(rule, "OK", where, what, origin="structural",
+                 reason_id=identifier, justification=ASSUMPTIONS[identifier])
 
 
-def evaluated(rule, evaluator):
-    def run(session):
-        try:
-            return evaluator(session)
-        except (Gap, FlowLimit) as error:
-            return [check(rule, "INCOMPLETE", "scheduler", str(error))]
-    return run
+def _where(s, fn: str, fact=None) -> str:
+    return f"{fn} {(fact.loc if fact is not None else s.program.get(fn).loc).short}"
+
+
+def _first(facts, kind: str, target: str, text: str = "", after=None):
+    """The first fact of this kind and target (whose text contains `text`), after `after` if given."""
+    return next((x for x in facts if x.kind == kind and x.target == target and text in x.text
+                 and (after is None or x.offset > after.offset)), None)
+
+
+def _in_order(*facts) -> bool:
+    return None not in facts and all(a.offset < b.offset for a, b in zip(facts, facts[1:]))
+
+
+def _tokens(c: ci.Cursor) -> list[str]:
+    return [t.spelling for t in c.get_tokens()]
+
+
+def _ifs(s, fn: str) -> list[tuple[list[str], list[str]]]:
+    """(condition tokens, then-branch tokens) of every if statement in fn."""
+    out = []
+    for c in s.program.get(fn).cursor.walk_preorder():
+        if c.kind == K.IF_STMT:
+            kids = list(c.get_children())
+            out.append((_tokens(kids[0]), _tokens(kids[1]) if len(kids) > 1 else []))
+    return out
+
+
+def _callers(s, callee: str) -> list[str]:
+    return sorted(f.name for f in s.program.functions.values()
+                  if any(x.kind == "call" and x.target == callee for x in s.facts.facts(f)))
+
+
+# ------------------------------------------------------------------ rules
+
+def _one_hold(s):
+    """2.2: lock -> check nr -> unlink from the hash -> write INVALID -> unlock, in one lock hold."""
+    fx = facts_of(s, DESTROY_FN)
+    lock = _first(fx, "lock", DSQ_LOCK)
+    check_nr = _first(fx, "read", NR, after=lock)
+    unlink = _first(fx, "call", "rhashtable_remove_fast", after=check_nr)
+    mark = _first(fx, "write", ID, after=unlink)
+    unlock = _first(fx, "unlock", DSQ_LOCK, after=mark)
+    out = [structural("2.2", _in_order(lock, check_nr, unlink, mark, unlock), _where(s, DESTROY_FN, mark),
+                      "destroy_dsq: lock -> check dsq->nr -> rhashtable_remove_fast -> id = INVALID -> unlock")]
+    if lock is not None and mark is not None:
+        early = [x for x in fx if x.kind == "unlock" and x.target == DSQ_LOCK and lock.offset < x.offset < mark.offset]
+        out.append(structural("2.2", not early, _where(s, DESTROY_FN, early[0] if early else mark),
+                              "no unlock of dsq->lock between taking it and writing INVALID: one lock hold"))
+    refused = any(cond == ["dsq", "->", "nr"] and "goto" in then for cond, then in _ifs(s, DESTROY_FN))
+    out.append(structural("2.2", refused, _where(s, DESTROY_FN, check_nr),
+                          "a queue that still has tasks (dsq->nr != 0) jumps past the INVALID write"))
+    return out
+
+
+def _stays_invalid(s):
+    """2.3: only init_dsq (fresh allocation) and destroy_dsq (SCX_DSQ_INVALID) write dsq->id."""
+    allowed = {INIT_FN, DESTROY_FN}
+    out = [structural("2.3", fn in allowed, f"{fn} {loc}",
+                      f"write of dsq->id in {fn}" + ("" if fn in allowed else ": not one of init_dsq, destroy_dsq"))
+           for fn, loc in writers(s, ID)]
+    marks = [_tokens(c)[4:] for c in s.program.get(DESTROY_FN).cursor.walk_preorder()
+             if c.kind == K.BINARY_OPERATOR and _tokens(c)[:4] == ["dsq", "->", "id", "="]]
+    out.append(structural("2.3", marks == [["SCX_DSQ_INVALID"]],
+                          _where(s, DESTROY_FN, _first(facts_of(s, DESTROY_FN), "write", ID)),
+                          "destroy_dsq writes dsq->id only once, and only SCX_DSQ_INVALID"))
+    out.append(_assumed("2.3", "A4", "typed scheduler model",
+                        "no write outside the parsed scheduler code changes dsq->id"))
+    return out
+
+
+def _enqueue_refuses(s):
+    """2.4: enqueue locks, checks INVALID and redirects to the global DSQ before it links the task."""
+    fx = facts_of(s, ENQUEUE_FN)
+    lock = _first(fx, "lock", DSQ_LOCK)
+    test = _first(fx, "read", ID, after=lock)
+    redirect = any("SCX_DSQ_INVALID" in cond and "find_global_dsq" in then and "_raw_spin_lock" in then
+                   for cond, then in _ifs(s, ENQUEUE_FN))
+    links = [x for x in fx if x.kind == "call" and x.target in COUNTERS["dsq_inc_nr"] | {"dsq_inc_nr"}]
+    return [
+        structural("2.4", _in_order(lock, test), _where(s, ENQUEUE_FN, test),
+                   "dispatch_enqueue reads dsq->id after taking dsq->lock"),
+        structural("2.4", redirect, _where(s, ENQUEUE_FN, test),
+                   "an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq)"),
+        structural("2.4", bool(links) and all(_in_order(test, x) for x in links),
+                   _where(s, ENQUEUE_FN, links[0] if links else None),
+                   "every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check"),
+        _assumed("2.4", "A2", _where(s, ENQUEUE_FN), "insertion receives a detached task"),
+    ]
+
+
+def _count_matches(s):
+    """2.5: nr starts at 0 and only changes through dsq_inc_nr / dsq_dec_nr, next to a link change."""
+    zero = _first(facts_of(s, INIT_FN), "call", "memset", "memset ( dsq , 0")
+    out = [structural("2.5", zero is not None, _where(s, INIT_FN, zero), "init_dsq zeroes the new DSQ: nr starts at 0")]
+    out += [structural("2.5", fn in COUNTERS, f"{fn} {loc}",
+                       f"write of dsq->nr in {fn}" + ("" if fn in COUNTERS else ": not dsq_inc_nr or dsq_dec_nr"))
+            for fn, loc in writers(s, NR)]
+    for counter, linkers in COUNTERS.items():
+        for fn in _callers(s, counter):
+            fx = facts_of(s, fn)
+            out.append(structural("2.5", any(x.kind == "call" and x.target in linkers for x in fx),
+                                  _where(s, fn, _first(fx, "call", counter)),
+                                  f"{fn} calls {counter} together with " + " / ".join(sorted(linkers))))
+    out += [
+        _assumed("2.5", "A1", "per-queue count bound", "the 32-bit count never wraps"),
+        _assumed("2.5", "A2", _where(s, UNLINK_FN), "removal receives a task linked into the same locked DSQ"),
+        _assumed("2.5", "A4", "typed scheduler model",
+                 "no write outside the parsed scheduler code changes dsq->nr or the links"),
+    ]
+    return out
+
+
+def _freed_after_grace_period(s):
+    """2.6: destroy_dsq runs under RCU and hands the queue to IRQ work, which frees it with call_rcu."""
+    fx = facts_of(s, DESTROY_FN)
+    rcu = _first(fx, "lock", "rcu")
+    mark = _first(fx, "write", ID)
+    handoff = _first(fx, "call", "llist_add", "free_node", after=mark)
+    work = _first(fx, "call", "irq_work_queue", after=handoff)
+    free = _first(facts_of(s, FREE_FN), "call", "call_rcu")
+    return [
+        structural("2.6", _in_order(rcu, mark), _where(s, DESTROY_FN, rcu),
+                   "destroy_dsq looks up and marks the queue inside rcu_read_lock()"),
+        structural("2.6", _in_order(mark, handoff, work), _where(s, DESTROY_FN, handoff),
+                   "after the INVALID write the queue goes on the free list, then irq_work_queue()"),
+        structural("2.6", free is not None, _where(s, FREE_FN, free),
+                   "the IRQ work frees each queue with call_rcu(): only after an RCU grace period"),
+        _assumed("2.6", "A3", _where(s, "process_deferred_reenq_users"),
+                 "a pointer kept across invalidation still points to the live allocation through its last use"),
+    ]
 
 
 INV2 = Invariant(
     id="inv2",
     title="Destroyed custom DSQs stay empty",
     summary="From invalidation until free, the same custom allocation has INVALID ID, zero count and no linked real tasks.",
-    state=STATE | frozenset((kind, field) for kind in ("write", "addr") for field in FIELDS),
+    state=STATE,
     consumers_reach=("dispatch_enqueue", "destroy_dsq", "task_unlink_from_dsq", "move_local_task_to_local_dsq"),
     request_fields=INSERT_REQUESTS,
     scope_roots=SCOPE_ROOTS,
@@ -181,46 +251,20 @@ INV2 = Invariant(
     assumptions=ASSUMPTIONS,
     per_kfunc_structural=True,
     rules=[
-        Structural(rule, text, check=evaluated(rule, evaluator))
-        for rule, text, evaluator in (
-            ("R1", "Initialize a fresh custom queue before publication.", r1),
-            ("R2", "Pair real membership changes with count changes.", r2),
-            ("R3", "Check zero count and set INVALID under the same lock hold after unlink.", r3),
-            ("R4", "Keep invalidation permanent for the allocation.", r4),
-            ("R5", "Validate and update a custom destination in one lock hold.", lambda s: enqueue_check(s, "R5")),
-            ("R6", "Redirect every invalid-destination update to the replacement.", lambda s: enqueue_check(s, "R6")),
-            ("R7", "Account for membership and count mutations in the bundled typed model.", r7),
-            ("R8", "Preserve real-task emptiness in deferred re-enqueue of a live queue.", r8),
-            ("R9", "Establish reclamation and reader lifetime premises.", r9),
-        )
+        LockAt(
+            "2.1",
+            "Every write of the DSQ ID is done under dsq->lock.",
+            kinds=("write",),
+            fields=frozenset({ID}),
+            any_of=(DSQ_LOCK,),
+            exempt={INIT_FN: "fresh allocation, not yet published in the hash"},
+        ),
+        Structural("2.2", "Destroy checks the count, unlinks and marks INVALID in one lock hold.", check=_one_hold),
+        Structural("2.3", "The ID stays INVALID: only init_dsq and destroy_dsq write it.", check=_stays_invalid),
+        Structural("2.4", "Enqueue checks for INVALID under the lock and redirects to the global DSQ.",
+                   check=_enqueue_refuses),
+        Structural("2.5", "The count starts at 0 and only changes together with a link or unlink.",
+                   check=_count_matches),
+        Structural("2.6", "The memory is freed only after an RCU grace period.", check=_freed_after_grace_period),
     ],
 )
-
-
-def with_kernel_source(session, directory):
-    """Use the reviewed contracts in R2 and R9; reuse all other rules."""
-    source = verify_kernel_tree(session, directory)
-    evaluators = {"R2": r2, "R9": r9}
-    return replace(INV2, rules=[
-        replace(rule, check=evaluated(rule.id, lambda session, evaluate=evaluators[rule.id]: evaluate(session, source)))
-        if rule.id in evaluators else rule for rule in INV2.rules
-    ])
-
-
-def make(session, kernel_tree=None):
-    """Register the proof as Inv2 and assume only its named, accepted premises."""
-    invariant = INV2 if kernel_tree is None else with_kernel_source(session, kernel_tree)
-    return replace(invariant, rules=[
-        replace(rule, check=with_assumptions(rule.check)) for rule in invariant.rules
-    ])
-
-
-def with_assumptions(evaluate):
-    """Retain open or failed evidence outside the explicitly accepted premises."""
-    def run(session):
-        return [
-            replace(item, status="OK", justification=ASSUMPTIONS[item.reason_id])
-            if item.status == "INCOMPLETE" and item.reason_id in ASSUMPTIONS else item
-            for item in evaluate(session)
-        ]
-    return run

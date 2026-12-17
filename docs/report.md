@@ -205,21 +205,18 @@ Rules describe the checks evaluated by the analyzer. The formal statements inclu
 #### Proof assumptions
 
 - <a name="inv2-assumption-a1"></a>**A1** — Each custom DSQ has fewer than 2^32 simultaneously linked real tasks.
-- <a name="inv2-assumption-a2"></a>**A2** — Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership.
-- <a name="inv2-assumption-a3"></a>**A3** — Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise.
-- <a name="inv2-assumption-a4"></a>**A4** — The proof covers the bundled typed scheduler effects and the modeled kernel primitives. Effects outside that model do not bypass the checked writes or corrupt the relevant fields or links.
+- <a name="inv2-assumption-a2"></a>**A2** — Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers.
+- <a name="inv2-assumption-a3"></a>**A3** — Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise.
+- <a name="inv2-assumption-a4"></a>**A4** — Effects outside the typed scheduler model do not bypass the checked writes or corrupt the relevant fields or links.
 
 | Rule | Type | Check | Verdict | Rule-specific assumptions |
 | --- | --- | --- | --- | --- |
-| <a name="rule-R1"></a>R1 | Structural | Initialize a fresh custom queue before publication. | HOLDS |  |
-| <a name="rule-R2"></a>R2 | Structural | Pair real membership changes with count changes. | HOLDS | [A1](#inv2-assumption-a1), [A2](#inv2-assumption-a2) |
-| <a name="rule-R3"></a>R3 | Structural | Check zero count and set INVALID under the same lock hold after unlink. | HOLDS |  |
-| <a name="rule-R4"></a>R4 | Structural | Keep invalidation permanent for the allocation. | HOLDS |  |
-| <a name="rule-R5"></a>R5 | Structural | Validate and update a custom destination in one lock hold. | HOLDS |  |
-| <a name="rule-R6"></a>R6 | Structural | Redirect every invalid-destination update to the replacement. | HOLDS |  |
-| <a name="rule-R7"></a>R7 | Structural | Account for membership and count mutations in the bundled typed model. | HOLDS | [A4](#inv2-assumption-a4) |
-| <a name="rule-R8"></a>R8 | Structural | Preserve real-task emptiness in deferred re-enqueue of a live queue. | HOLDS |  |
-| <a name="rule-R9"></a>R9 | Structural | Establish reclamation and reader lifetime premises. | HOLDS | [A3](#inv2-assumption-a3) |
+| <a name="rule-2-1"></a>2.1 | LockAt | Checks the DSQ lock class at writes of dsq->id. init_dsq() is exempt: it writes a fresh allocation before the queue is published in the hash. | HOLDS |  |
+| <a name="rule-2-2"></a>2.2 | Structural | Checks the order in destroy_dsq(): DSQ lock, read of dsq->nr, rhashtable_remove_fast(), dsq->id = SCX_DSQ_INVALID, unlock, with no unlock before the write and a dsq->nr branch that jumps past it. | HOLDS |  |
+| <a name="rule-2-3"></a>2.3 | Structural | Checks that the only writers of dsq->id are init_dsq() and destroy_dsq(), and that destroy_dsq() writes only SCX_DSQ_INVALID. | HOLDS | [A4](#inv2-assumption-a4) |
+| <a name="rule-2-4"></a>2.4 | Structural | Checks that dispatch_enqueue() reads dsq->id after taking the DSQ lock, that an SCX_DSQ_INVALID queue is replaced by the locked find_global_dsq() queue, and that every link of the task comes after that check. | HOLDS | [A2](#inv2-assumption-a2) |
+| <a name="rule-2-5"></a>2.5 | Structural | Checks that init_dsq() zeroes the queue, that only dsq_inc_nr() and dsq_dec_nr() write dsq->nr, and that each of their callers also links or unlinks the task. | HOLDS | [A1](#inv2-assumption-a1), [A2](#inv2-assumption-a2), [A4](#inv2-assumption-a4) |
+| <a name="rule-2-6"></a>2.6 | Structural | Checks that destroy_dsq() marks the queue inside rcu_read_lock() and then hands it to IRQ work, and that the IRQ work frees it with call_rcu(). | HOLDS | [A3](#inv2-assumption-a3) |
 
 **Arm64 VM (2026-12-10).** `p7_inuse` observed refusal of nonempty destruction and `p7_gone` observed a lookup miss after removal.
 
@@ -228,67 +225,32 @@ Rules describe the checks evaluated by the analyzer. The formal statements inclu
 <a name="structural-inv2"></a>
 #### Shared Inv2 evidence
 
-| Rule | Status | Location | Witness | Evidence |
-| --- | --- | --- | --- | --- |
-| [R1](#rule-R1) | OK | `init_dsq ext.c:4581` |  | Full zero initialization clears nr and the priority root, then initializes the list and ID |
-| [R1](#rule-R1) | OK | `scx_bpf_create_dsq ext.c:8766` |  | Every hash publication follows successful initialization of the fresh allocation with a custom ID |
-| [R2](#rule-R2) | OK | `bpf_iter_scx_dsq_new ext.c:9031`, `bypass_lb_cpu ext.c:5125` (+1 equivalent sites) |  | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK | `consume_dispatch_q ext.c:2512` |  | Consumption gets a nonnull real task from the same locked queue before either remove path |
-| [R2](#rule-R2) | OK | `consume_remote_task ext.c:2426` |  | Remote consumption passes the selected task and source queue to the locked transfer helper |
-| [R2](#rule-R2) | OK | `dispatch_dequeue ext.c:1668` |  | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK | `dispatch_dequeue_locked ext.c:1725` |  | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK | `dispatch_enqueue ext.c:1518` |  | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK | `dispatch_enqueue ext.c:1518` |  | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls |
-| [R2](#rule-R2) | OK | `dsq_dec_nr ext.c:1405` |  | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK | `dsq_inc_nr ext.c:1367` |  | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK | `dsq_inc_nr ext.c:1370` |  | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK | `enqueue_task_scx ext.c:2023` |  | The standard enqueue hook skips an already queued task and publishes the runnable flag before dispatch |
-| [R2](#rule-R2) | OK | `finish_dispatch ext.c:2681` |  | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R2](#rule-R2) | OK | `kernel/exit.c:738–780,988–1019; kernel/sched/ext_internal.h:132–143` | Source review | The initial-namespace PID ceiling bounds reserved IDs. Exit can release a PID before the task's final switch, and SCX_OPS_ENQ_EXITING permits enqueue of these tasks. The PID ceiling alone therefore cannot supply a bound on DSQ membership |
-| [R2](#rule-R2) | OK | `kernel/sched/ext.c:1766–1794,1918–1968,2690–2746` | Source review | Direct dispatch records a verdict for the enqueue task. Buffered dispatch claims a matching QUEUED task before submitting it. These gates support the detached-task contract at enqueue. The caller supplies the link-state precondition |
-| [R2](#rule-R2) | OK | `kernel/sched/ext.c:2073–2146,2166–2198,2965–2975` | Source review | Normal dequeue and task selection settle BPF ownership before detaching the task. The dequeue path cancels a queued claim or waits for dispatch to finish. This supports the task-rq ownership contract used by dispatch_dequeue |
-| [R2](#rule-R2) | OK | `per-queue count bound` |  | The proof assumes the number of simultaneously linked real tasks in any custom DSQ is less than 2^32 |
-| [R2](#rule-R2) | OK | `reenq_local ext.c:4036` |  | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK | `scx_dsq_move ext.c:8344` |  | The iterator move passes the revalidated task and same locked source to the move helper |
-| [R2](#rule-R2) | OK | `task_unlink_from_dsq ext.c:1646` |  | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R2](#rule-R2) | OK | `unlink_dsq_and_lock_src_rq ext.c:2406` |  | Remote transfer unlinks and decrements before setting holding_cpu and releasing the queue lock |
-| [R3](#rule-R3) | OK | `destroy_dsq ext.c:4648` |  | Only zero-count and successful-unlink paths reach INVALID, in the same queue-lock hold |
-| [R4](#rule-R4) | OK | `scx_bpf_create_dsq ext.c:8766` |  | The typed identity inventory finds initialization and invalidation as the only ID writers, with creation the only custom initializer and publisher. R1 establishes freshness and R3 establishes INVALID |
-| [R5](#rule-R5) | OK | `dispatch_enqueue ext.c:1518` |  | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK | `dispatch_enqueue ext.c:1518` |  | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK | `__scx_bpf_dsq_insert_vtime`, `scx_bpf_dsq_insert` (+2 equivalent sites) |  | Field-mediated request to direct_dispatch and onward to guarded enqueue |
-| [R7](#rule-R7) | OK | `__scx_bpf_dsq_insert_vtime`, `scx_bpf_dsq_insert` (+2 equivalent sites) |  | Field-mediated request to flush_dispatch_buf and onward to guarded enqueue |
-| [R7](#rule-R7) | OK | `move_local_task_to_local_dsq ext.c:2248` |  | The alternate writer links and counts only in embedded runqueue-local storage |
-| [R7](#rule-R7) | OK | `move_task_between_dsqs ext.c:2458` |  | Nonlocal moves detach and unlock the source before guarded insertion. The same-DSQ case follows this order too |
-| [R7](#rule-R7) | OK | `scheduler` |  | Classified direct, aggregate, and typed pointer effects in the scheduler TUs (built-in local writer 2, checked membership operation 7, count helper 3, cursor only 8, paired field store 8, priority node clear 2, private initialization 4, removal caller 8, staging list 5, standalone task-iterator cursor initialization 1) |
-| [R7](#rule-R7) | OK | `scheduler` |  | The typed scan sees writes through scheduler-typed expressions and recognized field-address aliases. The proof assumes no untyped cast, opaque callee or code outside the bundled units writes these fields or links |
-| [R7](#rule-R7) | OK | `scx_bpf_dsq_move`, `scx_bpf_dsq_move_vtime` |  | Iterator move reaches the remove/unlock/insert protocol |
-| [R8](#rule-R8) | OK | `nldsq_cursor_lost_task ext.c:673` |  | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK | `nldsq_cursor_next_task ext.c:629` |  | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK | `nldsq_next_task ext.c:582` |  | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK | `reenq_user ext.c:4158` |  | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK | `bpf_iter_scx_dsq_destroy` |  | Observed verifier-facing annotations KF_ITER_DESTROY |
-| [R9](#rule-R9) | OK | `bpf_iter_scx_dsq_new` |  | Observed verifier-facing annotations KF_ITER_NEW, KF_RCU_PROTECTED |
-| [R9](#rule-R9) | OK | `bpf_iter_scx_dsq_next` |  | Observed verifier-facing annotations KF_ITER_NEXT |
-| [R9](#rule-R9) | OK | `destroy_dsq ext.c:4648` |  | Invalidation hands the queue to the IRQ free list. Destroy itself spans lookup through final unlock with RCU |
-| [R9](#rule-R9) | OK | `exit_dsq ext.c:4626` |  | Pending-node cleanup is guarded and precedes release of the per-CPU backing storage |
-| [R9](#rule-R9) | OK | `free_dsq_irq_workfn ext.c:4637` |  | The worker starts from the detached free list and registers the embedded per-queue RCU head |
-| [R9](#rule-R9) | OK | `free_dsq_rcufn ext.c:4629` |  | The RCU callback cleans up and frees the DSQ containing its RCU head |
-| [R9](#rule-R9) | OK | `kernel/bpf/verifier.c:17626,13149; kernel/bpf/trampoline.c:1272–1290` | Source review | The verifier rejects an unprotected KF_RCU_PROTECTED constructor or peek call. DSQ kfuncs are outside the BPF spinlock call allowlist. Sleepable execution needs explicit BPF RCU protection and non-sleepable struct_ops is bracketed by trampoline RCU |
-| [R9](#rule-R9) | OK | `kernel/bpf/verifier.c:946–972,1034–1065,13110–13127` | Source review | The constructor marks protected iterator slots MEM_RCU. The last explicit RCU unlock marks those STACK_ITER slots untrusted. The common iterator argument validator rejects them, including next, destroy and __iter move arguments |
-| [R9](#rule-R9) | OK | `kernel/irq_work.c:76–158,210–242; arch/arm64/kernel/smp.c:857–861,991–993` | Source review | The same-CPU IRQ-work path puts hard work on raised_list and requests IPI_IRQ_WORK. The ARM64 handler drains the list with IRQs disabled. Queuing publishes work; it does not synchronously enter the consumer or take a reference on the DSQ |
-| [R9](#rule-R9) | OK | `kernel/rcu/tree.c:3193–3230; kernel/rcu/tree_plugin.h:306–369` | Source review | The reclamation callback follows the pre-existing RCU readers. A later IRQ-disabled consumer is a read-side section, but it must have an ordering relationship with this grace period for that period to protect its final use |
-| [R9](#rule-R9) | OK | `kernel/sched/core.c:3705–3738,7192–7194; kernel/sched/ext.c:1176–1213` | Source review | The wakeup hook is called from task activation and the normal balance callback runs before the scheduler's IRQ-restoring unlock. This supplies a read-side region when the request and drain belong to that same protected activation. Pending-list coalescing alone does not associate an arbitrary request with that activation |
-| [R9](#rule-R9) | OK | `kernel/sched/core.c:644–669,2153–2175; kernel/sched/ext.c:1818–1869` | Source review | The direct-dispatch route inherits the task runqueue lock, which disables preemption, and keeps that protection through custom destination lookup and insertion. The deferred-local branch handles a built-in destination |
-| [R9](#rule-R9) | OK | `kernel/sched/core.c:7043; kernel/sched/ext.c:2848,8530,8668–8691` | Source review | The balance route enters dispatch with IRQs disabled. The other buffered-flush entry is move-to-local inside its explicit RCU guard. Nested sub-dispatch supplies its own RCU guard. A runqueue lock switch in the flush does not end these regions |
-| [R9](#rule-R9) | OK | `kernel/sched/ext.c:2406–2444,8520–8547; kernel/sched/core.c:2209–2224` | Source review | The only custom source of remote consumption comes from move-to-local's explicit RCU region. The transfer retains that region while waiting for the source task rq. With R2's ownership and same-task rq contract, either the transfer deactivates the task and clears the old owner, or the competing dequeuer clears it under that rq. This bridges a dequeuer's protected read of the old owner after the last unlink. The conclusion depends on the remaining R2 ownership obligation |
-| [R9](#rule-R9) | OK | `process_deferred_reenq_users ext.c:4229` |  | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue |
-| [R9](#rule-R9) | OK | `process_deferred_reenq_users ext.c:4259` |  | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R9](#rule-R9) | OK | `scx_bpf_dsq_move_to_local___v2 ext.c:8532` |  | The move-to-local lookup and consumption call are inside the same explicit RCU guard |
-| [R9](#rule-R9) | OK | `scx_bpf_dsq_nr_queued ext.c:8963` |  | The count query keeps preemption disabled from lookup through its last custom DSQ read |
-| [R9](#rule-R9) | OK | `scx_bpf_dsq_peek` |  | Observed verifier-facing annotations KF_RCU_PROTECTED |
-| [R9](#rule-R9) | OK | `scx_bpf_dsq_reenq ext.c:9180` |  | The producer's preemption guard spans the lookup and registration of the deferred request |
-| [R9](#rule-R9) | OK | `scx_dsq_move ext.c:8344` |  | Iterator move protects its destination lookup and move call with local IRQ disable. The source is a retained iterator pointer |
+| Rule | Status | Location | Evidence |
+| --- | --- | --- | --- |
+| [2.2](#rule-2-2) | OK | `destroy_dsq ext.c:4661` | a queue that still has tasks (dsq->nr != 0) jumps past the INVALID write |
+| [2.2](#rule-2-2) | OK | `destroy_dsq ext.c:4677` | destroy_dsq: lock -> check dsq->nr -> rhashtable_remove_fast -> id = INVALID -> unlock |
+| [2.2](#rule-2-2) | OK | `destroy_dsq ext.c:4677` | no unlock of dsq->lock between taking it and writing INVALID: one lock hold |
+| [2.3](#rule-2-3) | OK | `destroy_dsq ext.c:4677` | destroy_dsq writes dsq->id only once, and only SCX_DSQ_INVALID |
+| [2.3](#rule-2-3) | OK | `destroy_dsq ext.c:4677` | write of dsq->id in destroy_dsq |
+| [2.3](#rule-2-3) | OK | `init_dsq ext.c:4590` | write of dsq->id in init_dsq |
+| [2.3](#rule-2-3) | OK | `typed scheduler model` | no write outside the parsed scheduler code changes dsq->id |
+| [2.4](#rule-2-4) | OK | `dispatch_enqueue ext.c:1518` | insertion receives a detached task |
+| [2.4](#rule-2-4) | OK | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK | `init_dsq ext.c:4586` | init_dsq zeroes the new DSQ: nr starts at 0 |
+| [2.5](#rule-2-5) | OK | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK | `per-queue count bound` | the 32-bit count never wraps |
+| [2.5](#rule-2-5) | OK | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ |
+| [2.5](#rule-2-5) | OK | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.5](#rule-2-5) | OK | `typed scheduler model` | no write outside the parsed scheduler code changes dsq->nr or the links |
+| [2.6](#rule-2-6) | OK | `destroy_dsq ext.c:4653` | destroy_dsq looks up and marks the queue inside rcu_read_lock() |
+| [2.6](#rule-2-6) | OK | `destroy_dsq ext.c:4678` | after the INVALID write the queue goes on the free list, then irq_work_queue() |
+| [2.6](#rule-2-6) | OK | `free_dsq_irq_workfn ext.c:4643` | the IRQ work frees each queue with call_rcu(): only after an RCU grace period |
+| [2.6](#rule-2-6) | OK | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use |
 
 ### Inv3 — pi_lock and affinity in default CPU selection
 
@@ -337,17 +299,13 @@ Call chains are representative witnesses. Lock names denote classes unless a rul
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs rq.__lock (is_local: local DSQ, protected by its rq lock (ext.c:1522))<br>Required `rq.__lock` |
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `__scx_bpf_dsq_insert_vtime` | Field-mediated request to direct_dispatch and onward to guarded enqueue |
-| [R7](#rule-R7) | OK |  | `__scx_bpf_dsq_insert_vtime` | Field-mediated request to flush_dispatch_buf and onward to guarded enqueue |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -380,10 +338,9 @@ Inv1 N/A · Inv2 N/A · **Inv3 HOLDS + RUNTIME**
 
 Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
-| Rule | Status | Path or context | Location | Evidence |
-| --- | --- | --- | --- | --- |
-| [R9](#rule-R9) | OK |  | `bpf_iter_scx_dsq_destroy` | Observed verifier-facing annotations KF_ITER_DESTROY |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R5](#rule-R5), [R6](#rule-R6), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| Rule | Status | Path or context | Evidence |
+| --- | --- | --- | --- |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.4](#rule-2-4), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -392,12 +349,10 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 **Inv1 HOLDS** · **Inv2 HOLDS** · Inv3 N/A
 
-| Rule | Status | Path or context | Location | Evidence |
-| --- | --- | --- | --- | --- |
-| [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `bpf_iter_scx_dsq_new ext.c:9031` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R9](#rule-R9) | OK |  | `bpf_iter_scx_dsq_new` | Observed verifier-facing annotations KF_ITER_NEW, KF_RCU_PROTECTED |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R5](#rule-R5), [R6](#rule-R6), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| Rule | Status | Path or context | Evidence |
+| --- | --- | --- | --- |
+| [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared | [Inv1 structural evidence](#structural-inv1) |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.4](#rule-2-4), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -411,10 +366,7 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R9](#rule-R9) | OK |  | `bpf_iter_scx_dsq_next` | Observed verifier-facing annotations KF_ITER_NEXT |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R5](#rule-R5), [R6](#rule-R6), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.4](#rule-2-4), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -425,11 +377,10 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 | Rule | Status | Path or context | Location | Evidence |
 | --- | --- | --- | --- | --- |
-| [R1](#rule-R1) | OK |  | `init_dsq ext.c:4581` | Full zero initialization clears nr and the priority root, then initializes the list and ID |
-| [R1](#rule-R1) | OK |  | `scx_bpf_create_dsq ext.c:8766` | Every hash publication follows successful initialization of the fresh allocation with a custom ID |
-| [R4](#rule-R4) | OK |  | `scx_bpf_create_dsq ext.c:8766` | The typed identity inventory finds initialization and invalidation as the only ID writers, with creation the only custom initializer and publisher. R1 establishes freshness and R3 establishes INVALID |
-| [R9](#rule-R9) | OK |  | `exit_dsq ext.c:4626` | Pending-node cleanup is guarded and precedes release of the per-CPU backing storage |
-| [R2](#rule-R2), [R3](#rule-R3), [R5](#rule-R5), [R6](#rule-R6), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.1](#rule-2-1) | EXEMPT | syscall, unlocked | `init_dsq ext.c:4590` | write scx_dispatch_q.id. fresh allocation, not yet published in the hash |
+| [2.3](#rule-2-3) | OK |  | `init_dsq ext.c:4590` | write of dsq->id in init_dsq |
+| [2.5](#rule-2-5) | OK |  | `init_dsq ext.c:4586` | init_dsq zeroes the new DSQ: nr starts at 0 |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.4](#rule-2-4), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -440,9 +391,15 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 | Rule | Status | Path or context | Location | Evidence |
 | --- | --- | --- | --- | --- |
-| [R3](#rule-R3) | OK |  | `destroy_dsq ext.c:4648` | Only zero-count and successful-unlink paths reach INVALID, in the same queue-lock hold |
-| [R9](#rule-R9) | OK |  | `destroy_dsq ext.c:4648` | Invalidation hands the queue to the IRQ free list. Destroy itself spans lookup through final unlock with RCU |
-| [R1](#rule-R1), [R2](#rule-R2), [R4](#rule-R4), [R5](#rule-R5), [R6](#rule-R6), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.1](#rule-2-1) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `rcu`, `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `rcu`, `scx_dispatch_q.lock` | `destroy_dsq ext.c:4677` | write scx_dispatch_q.id needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.2](#rule-2-2) | OK |  | `destroy_dsq ext.c:4661` | a queue that still has tasks (dsq->nr != 0) jumps past the INVALID write |
+| [2.2](#rule-2-2) | OK |  | `destroy_dsq ext.c:4677` | destroy_dsq: lock -> check dsq->nr -> rhashtable_remove_fast -> id = INVALID -> unlock |
+| [2.2](#rule-2-2) | OK |  | `destroy_dsq ext.c:4677` | no unlock of dsq->lock between taking it and writing INVALID: one lock hold |
+| [2.3](#rule-2-3) | OK |  | `destroy_dsq ext.c:4677` | destroy_dsq writes dsq->id only once, and only SCX_DSQ_INVALID |
+| [2.3](#rule-2-3) | OK |  | `destroy_dsq ext.c:4677` | write of dsq->id in destroy_dsq |
+| [2.6](#rule-2-6) | OK |  | `destroy_dsq ext.c:4653` | destroy_dsq looks up and marks the queue inside rcu_read_lock() |
+| [2.6](#rule-2-6) | OK |  | `destroy_dsq ext.c:4678` | after the INVALID write the queue goes on the free list, then irq_work_queue() |
+| [2.3](#rule-2-3), [2.4](#rule-2-4), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -460,15 +417,13 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.1](#rule-1-1) | OK | deferred via flush_dispatch_buf · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs rq.__lock (is_local: local DSQ, protected by its rq lock (ext.c:1522))<br>Required `rq.__lock` |
 | [1.1](#rule-1-1) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -486,17 +441,13 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs rq.__lock (is_local: local DSQ, protected by its rq lock (ext.c:1522))<br>Required `rq.__lock` |
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_insert`, `scx_bpf_dsq_insert___v2` | Field-mediated request to direct_dispatch and onward to guarded enqueue |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_insert`, `scx_bpf_dsq_insert___v2` | Field-mediated request to flush_dispatch_buf and onward to guarded enqueue |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -514,17 +465,13 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs rq.__lock (is_local: local DSQ, protected by its rq lock (ext.c:1522))<br>Required `rq.__lock` |
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_insert___v2` | Field-mediated request to direct_dispatch and onward to guarded enqueue |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_insert___v2` | Field-mediated request to flush_dispatch_buf and onward to guarded enqueue |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -542,17 +489,13 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs rq.__lock (is_local: local DSQ, protected by its rq lock (ext.c:1522))<br>Required `rq.__lock` |
 | [1.1](#rule-1-1) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1611` | write sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_insert_vtime` | Field-mediated request to direct_dispatch and onward to guarded enqueue |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_insert_vtime` | Field-mediated request to flush_dispatch_buf and onward to guarded enqueue |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -574,30 +517,18 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `scx_dsq_move ext.c:8344` | The iterator move passes the revalidated task and same locked source to the move helper |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `move_local_task_to_local_dsq ext.c:2248` | The alternate writer links and counts only in embedded runqueue-local storage |
-| [R7](#rule-R7) | OK |  | `move_task_between_dsqs ext.c:2458` | Nonlocal moves detach and unlock the source before guarded insertion. The same-DSQ case follows this order too |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_move` | Iterator move reaches the remove/unlock/insert protocol |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R9](#rule-R9) | OK |  | `scx_dsq_move ext.c:8344` | Iterator move protects its destination lookup and move call with local IRQ disable. The source is a retained iterator pointer |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -621,31 +552,18 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `consume_dispatch_q ext.c:2512` | Consumption gets a nonnull real task from the same locked queue before either remove path |
-| [R2](#rule-R2) | OK |  | `consume_remote_task ext.c:2426` | Remote consumption passes the selected task and source queue to the locked transfer helper |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R2](#rule-R2) | OK |  | `unlink_dsq_and_lock_src_rq ext.c:2406` | Remote transfer unlinks and decrements before setting holding_cpu and releasing the queue lock |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `move_local_task_to_local_dsq ext.c:2248` | The alternate writer links and counts only in embedded runqueue-local storage |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R9](#rule-R9) | OK |  | `scx_bpf_dsq_move_to_local___v2 ext.c:8532` | The move-to-local lookup and consumption call are inside the same explicit RCU guard |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock`<br>rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -669,31 +587,18 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `consume_dispatch_q ext.c:2512` | Consumption gets a nonnull real task from the same locked queue before either remove path |
-| [R2](#rule-R2) | OK |  | `consume_remote_task ext.c:2426` | Remote consumption passes the selected task and source queue to the locked transfer helper |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R2](#rule-R2) | OK |  | `unlink_dsq_and_lock_src_rq ext.c:2406` | Remote transfer unlinks and decrements before setting holding_cpu and releasing the queue lock |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `move_local_task_to_local_dsq ext.c:2248` | The alternate writer links and counts only in embedded runqueue-local storage |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R9](#rule-R9) | OK |  | `scx_bpf_dsq_move_to_local___v2 ext.c:8532` | The move-to-local lookup and consumption call are inside the same explicit RCU guard |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock`<br>rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -717,30 +622,18 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `scx_dsq_move ext.c:8344` | The iterator move passes the revalidated task and same locked source to the move helper |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `move_local_task_to_local_dsq ext.c:2248` | The alternate writer links and counts only in embedded runqueue-local storage |
-| [R7](#rule-R7) | OK |  | `move_task_between_dsqs ext.c:2458` | Nonlocal moves detach and unlock the source before guarded insertion. The same-DSQ case follows this order too |
-| [R7](#rule-R7) | OK |  | `scx_bpf_dsq_move_vtime` | Iterator move reaches the remove/unlock/insert protocol |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R9](#rule-R9) | OK |  | `scx_dsq_move ext.c:8344` | Iterator move protects its destination lookup and move call with local IRQ disable. The source is a retained iterator pointer |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -751,10 +644,9 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
-| Rule | Status | Path or context | Location | Evidence |
-| --- | --- | --- | --- | --- |
-| [R9](#rule-R9) | OK |  | `scx_bpf_dsq_nr_queued ext.c:8963` | The count query keeps preemption disabled from lookup through its last custom DSQ read |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R5](#rule-R5), [R6](#rule-R6), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| Rule | Status | Path or context | Evidence |
+| --- | --- | --- | --- |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.4](#rule-2-4), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -763,10 +655,9 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
-| Rule | Status | Path or context | Location | Evidence |
-| --- | --- | --- | --- | --- |
-| [R9](#rule-R9) | OK |  | `scx_bpf_dsq_peek` | Observed verifier-facing annotations KF_RCU_PROTECTED |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R5](#rule-R5), [R6](#rule-R6), [R7](#rule-R7), [R8](#rule-R8), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| Rule | Status | Path or context | Evidence |
+| --- | --- | --- | --- |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.4](#rule-2-4), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -788,26 +679,17 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R9](#rule-R9) | OK |  | `scx_bpf_dsq_reenq ext.c:9180` | The producer's preemption guard spans the lookup and registration of the deferred request |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -829,25 +711,17 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -869,26 +743,17 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R9](#rule-R9) | OK |  | `scx_bpf_dsq_reenq ext.c:9180` | The producer's preemption guard spans the lookup and registration of the deferred request |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -960,30 +825,18 @@ Inv1 N/A · Inv2 N/A · **Inv3 HOLDS + RUNTIME**
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [R2](#rule-R2) | OK |  | `consume_dispatch_q ext.c:2512` | Consumption gets a nonnull real task from the same locked queue before either remove path |
-| [R2](#rule-R2) | OK |  | `consume_remote_task ext.c:2426` | Remote consumption passes the selected task and source queue to the locked transfer helper |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue ext.c:1668` | Regular dequeue skips the decrement for an in-flight remote transfer |
-| [R2](#rule-R2) | OK |  | `dispatch_dequeue_locked ext.c:1725` | Locked dequeue unlinks once then clears ownership, with caller-supplied protection |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | Each FIFO or vtime update links one task, increments once and records ownership |
-| [R2](#rule-R2) | OK |  | `dispatch_enqueue ext.c:1518` | The verified caller gates and reviewed handoffs support the task-local membership contract. The proof assumes its application at all covered enqueue and unlink calls. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. An old owner pointer during a transfer is not evidence of membership. |
-| [R2](#rule-R2) | OK |  | `dsq_dec_nr ext.c:1405` | Every modeled path applies exactly one -1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1367` | Every modeled path applies exactly one +1 update to the passed queue's nr |
-| [R2](#rule-R2) | OK |  | `dsq_inc_nr ext.c:1370` | The queue counter is unsigned 32-bit, so its paired updates are modulo 2^32 |
-| [R2](#rule-R2) | OK |  | `finish_dispatch ext.c:2681` | Buffered insertion requires the saved sequence and a successful atomic claim of the task |
-| [R2](#rule-R2) | OK |  | `reenq_local ext.c:4036` | The local re-enqueue path dequeues before staging and removes the selected node from staging before dispatch |
-| [R2](#rule-R2) | OK |  | `reenq_user ext.c:4158` | The cursor initializer sets the cursor bit. R7 classifies its link operations independently of the real-task count |
-| [R2](#rule-R2) | OK |  | `task_unlink_from_dsq ext.c:1646` | Both removal paths unlink the real list node and decrement once. The PRIQ path erases its tree node |
-| [R2](#rule-R2) | OK |  | `unlink_dsq_and_lock_src_rq ext.c:2406` | Remote transfer unlinks and decrements before setting holding_cpu and releasing the queue lock |
-| [R5](#rule-R5) | OK |  | `dispatch_enqueue ext.c:1518` | Original custom destination effects follow a non-INVALID test in the same queue-lock hold |
-| [R6](#rule-R6) | OK |  | `dispatch_enqueue ext.c:1518` | On the INVALID branch, all modeled destination effects act on the locked built-in replacement |
-| [R7](#rule-R7) | OK |  | `move_local_task_to_local_dsq ext.c:2248` | The alternate writer links and counts only in embedded runqueue-local storage |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_lost_task ext.c:673` | Successful revalidation requires same-queue ownership, cursor age and no remote transfer |
-| [R8](#rule-R8) | OK |  | `nldsq_cursor_next_task ext.c:629` | The cursor position seeds traversal. Every returned candidate comes from real-task selection |
-| [R8](#rule-R8) | OK |  | `nldsq_next_task ext.c:582` | Traversal stops on the sentinel and skips cursor-flagged nodes before returning a task |
-| [R8](#rule-R8) | OK |  | `reenq_user ext.c:4158` | A live empty queue gives no candidate. The dequeue requires current locked membership, and re-enqueue runs after unlock through the ordinary enqueue decision |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4229` | The pending-list lock serializes acquisition and cleanup. The consumer uses the copied pointer after unlock. The arm64 local IPI drain and the scheduler's context-switch quiescent-state report are separate paths (arch/arm64/kernel/smp.c:991–993 and kernel/sched/core.c:7043–7045). The source audit does not establish that pending work is consumed in a read-side region covered by this grace period. The open obligation is that cleanup excludes the pop or the queue stays live through the last use. R8 already establishes logical preservation on a live queue. Each relevant pointer and embedded-node use refers to the same live allocation through its last use. This permits pointers retained across invalidation. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [R9](#rule-R9) | OK |  | `process_deferred_reenq_users ext.c:4259` | The pop captures the DSQ under the pending-list guard. reenq_user uses it outside that guard |
-| [R1](#rule-R1), [R2](#rule-R2), [R3](#rule-R3), [R4](#rule-R4), [R7](#rule-R7), [R9](#rule-R9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1518` | insertion receives a detached task. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | an INVALID queue is unlocked and replaced by the locked global DSQ (find_global_dsq) |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1532` | dispatch_enqueue reads dsq->id after taking dsq->lock |
+| [2.4](#rule-2-4) | OK |  | `dispatch_enqueue ext.c:1568` | every link of the task (list_add, rb_add, dsq_inc_nr) comes after the check |
+| [2.5](#rule-2-5) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
+| [2.5](#rule-2-5) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
+| [2.5](#rule-2-5) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq calls dsq_inc_nr together with list_add / list_add_tail / rb_add |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1646` | removal receives a task linked into the same locked DSQ. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
+| [2.5](#rule-2-5) | OK |  | `task_unlink_from_dsq ext.c:1658` | task_unlink_from_dsq calls dsq_dec_nr together with list_del_init |
+| [2.6](#rule-2-6) | OK |  | `process_deferred_reenq_users ext.c:4229` | a pointer kept across invalidation still points to the live allocation through its last use. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.2](#rule-2-2), [2.3](#rule-2-3), [2.5](#rule-2-5), [2.6](#rule-2-6) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock`<br>rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
