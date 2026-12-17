@@ -87,6 +87,31 @@ RULE_TEXT = {
            "reverse walk, list_move() on a forward walk, with rev read from SCX_DSQ_ITER_REV.",
     "1.7": "Checks that dsq->seq is only written as dsq->seq + 1 and that p->scx.dsq_seq copies the "
            "incremented dsq->seq of the same queue.",
+    "2.1": "Checks the DSQ lock class at writes of dsq->id. init_dsq() is exempt: it writes a fresh "
+           "allocation before the queue is published in the hash.",
+    "2.2": "Checks the DSQ lock class in dispatch_enqueue() at the dsq_inc_nr() call and at the accesses to "
+           "the queue's list and rbtree. On paths with is_local set, checks the runqueue lock class.",
+    "2.3": "Checks the DSQ lock class at every call of task_unlink_from_dsq(). In dispatch_dequeue(), on paths "
+           "with is_local set, checks the runqueue lock class.",
+    "2.4": "Runs the lockset analysis with two ordering marks in destroy_dsq(): a read of dsq->nr, and a use of "
+           "&dsq->hash_node, each cleared when the DSQ lock is taken. Checks that both are set at the "
+           "SCX_DSQ_INVALID write, in every context.",
+    "2.5": "On the control-flow graph of destroy_dsq(), checks that every path from taking the queue's lock to "
+           "the SCX_DSQ_INVALID write takes the nr == 0 edge, and that the DSQ lock is not released on the way, "
+           "directly or in a called function.",
+    "2.6": "Checks that the only writers of dsq->id are init_dsq() and destroy_dsq(), that every write "
+           "in destroy_dsq() assigns SCX_DSQ_INVALID, and that no code takes the address of dsq->id.",
+    "2.7": "On the control-flow graph of dispatch_enqueue(), checks that the SCX_DSQ_INVALID test runs with "
+           "the tested queue's lock taken, that every path to a link or count passes the test unless is_local, "
+           "and that the INVALID edge sets the queue to find_global_dsq() and locks it before any link.",
+    "2.8": "Finds the list and rbtree insertions that put a task's node into a DSQ: outside dispatch_enqueue() "
+           "they must target a runqueue's local DSQ; insertions into a list it cannot identify are INCOMPLETE. "
+           "Checks that every write of dsq->nr is x->nr = x->nr +/- 1 (a variable step is INCOMPLETE), that "
+           "every link is followed by a +1 on every path, that every -1 follows an unlink, that no code takes "
+           "the address of dsq->nr, and that init_dsq() zeroes the queue.",
+    "2.9": "Checks that a DSQ is freed only in an RCU callback (passed to call_rcu() with the queue's rcu "
+           "head) or by the function that initialized it, and that the RCU callback is never called directly.",
+    "2.10": "Checks the lockdep assertions on the DSQ lock reached from the kfunc against the computed locksets.",
     "3.1": "Checks for the PI lock or runqueue lock class at reads of p->cpus_ptr and p->nr_cpus_allowed.",
     "3.2": "At matching affinity reads and the scx_select_cpu_dfl() call in select_cpu_from_kfunc(), "
            "checks the task-argument validation flag in select_cpu and the runqueue equality flag in rq_locked.",
@@ -101,9 +126,9 @@ RULE_TEXT = {
 }
 
 
-def all_invariants(session, *, kernel_tree=None):
+def all_invariants(session=None):
     from .inv1_iterator import INV1
-    from .inv2_destroy import make as make_inv2
+    from .inv2_destroy import INV2
     from .inv3_select_cpu import INV3
 
     return [
@@ -112,7 +137,7 @@ def all_invariants(session, *, kernel_tree=None):
             formal=FORMAL[inv.id],
             rules=[_report_rule(rule) for rule in inv.rules],
         )
-        for inv in (INV1, make_inv2(session, kernel_tree), INV3)
+        for inv in (INV1, INV2, INV3)
     ]
 
 

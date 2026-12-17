@@ -4,7 +4,8 @@
    function in its call graph (05-callgraph) and at the consumers of its
    deferred requests (07-deferred) that touch the state.
 2. Analyses: one lockset run of the kfunc in all its contexts (06-dataflow),
-   plus one run of each such consumer in its inferred context. Their
+   plus one run of each such consumer in its inferred context, with the
+   invariant's watches (ordering marks, dataflow.Watch). Their
    diagnostics also gate structural evidence: an unresolved route or context
    is INCOMPLETE, never a positive verdict.
 3. Rules: every rule is evaluated on every analysis; structural rules once.
@@ -28,9 +29,10 @@ class Engine:
         self.capped: set[str] = set()
         self._structural: dict[str, tuple[tuple[Structural, ...], list[Check]]] = {}
         self._consumer_scope: dict[tuple[frozenset[tuple[str, str]], str], bool] = {}
-        # Lockset runs depend only on the root and its contexts, so all invariants share them.
-        self._direct_runs: dict[str, object] = {}
-        self._consumer_runs: dict[str, Analysis] = {}
+        # Lockset runs depend only on the root, its contexts and the invariant's watches,
+        # so all invariants with the same watches (usually none) share them.
+        self._direct_runs: dict[tuple, object] = {}
+        self._consumer_runs: dict[tuple, Analysis] = {}
         self._reach: dict[str, frozenset[str]] = {}
 
     # ------------------------------------------------------------ scope
@@ -73,8 +75,8 @@ class Engine:
         return self._consumer_scope[key]
 
     # --------------------------------------------------------- analyses
-    def _consumer_analysis(self, consumer: str) -> Analysis:
-        cached = self._consumer_runs.get(consumer)
+    def _consumer_analysis(self, consumer: str, watches=()) -> Analysis:
+        cached = self._consumer_runs.get((consumer, watches))
         if cached is not None:
             return cached
         cc = self.s.deferred.consumer_context(consumer)
@@ -91,7 +93,7 @@ class Engine:
                     entry_locks=cc.held,
                 ),)
             return Analysis(consumer, origin, None, self.s.locksets, consumer, cc.held, diagnostics)
-        result = self.s.locksets.run(consumer, [cc.context])
+        result = self.s.locksets.run(consumer, [cc.context], watches)
         self.capped.update(result.capped)
         diagnostics = _cap_checks(result.capped, origin_kind="deferred", consumer=consumer)
         diagnostics += _context_checks(result, {cc.context.name: cc.context}, consumer, origin_kind="deferred",
@@ -100,15 +102,15 @@ class Engine:
         diagnostics += _flow_checks(health, origin_kind="deferred", consumer=consumer, entry_locks=cc.held)
         analysis = Analysis(consumer, origin, result, self.s.locksets, consumer, cc.held, diagnostics)
         if not diagnostics:
-            self._consumer_runs[consumer] = analysis
+            self._consumer_runs[(consumer, watches)] = analysis
         return analysis
 
-    def _direct(self, kfunc: str):
-        result = self._direct_runs.get(kfunc)
+    def _direct(self, kfunc: str, watches=()):
+        result = self._direct_runs.get((kfunc, watches))
         if result is None:
-            result = self.s.analyze(kfunc)
+            result = self.s.analyze(kfunc, watches=watches) if watches else self.s.analyze(kfunc)
             if not result.anomalies and not result.capped:
-                self._direct_runs[kfunc] = result
+                self._direct_runs[(kfunc, watches)] = result
         return result
 
     def structural(self, inv: Invariant) -> list[Check]:
@@ -148,7 +150,7 @@ class Engine:
             dynamic = [rule for rule in rules if not isinstance(rule, (Structural, Runtime))]
             analyses = []
             if contexts:
-                result = self._direct(kfunc)
+                result = self._direct(kfunc, inv.watches)
                 self.capped.update(result.capped)
                 diagnostics = _cap_checks(result.capped, origin_kind="direct")
                 expected = {name: CONTEXTS.get(name) for name in contexts}
@@ -165,7 +167,7 @@ class Engine:
                 checks.append(Check(
                     "", "INCOMPLETE", kfunc, "Kfunc has no recognized execution context", origin_kind="coverage",
                 ))
-            analyses += [self._consumer_analysis(c) for c in sorted(consumers)]
+            analyses += [self._consumer_analysis(c, inv.watches) for c in sorted(consumers)]
             for an in analyses:
                 checks.extend(an.diagnostics)
                 if not an.diagnostics:

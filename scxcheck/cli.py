@@ -282,12 +282,12 @@ def cmd_deferred(a: argparse.Namespace) -> int:
     return int(incomplete)
 
 
-def _run_checks(s, kfuncs, ids, kernel_tree=None):
+def _run_checks(s, kfuncs, ids):
     from .invariants import all_invariants
     from .invariants.engine import Engine
 
     eng = Engine(s)
-    invs = [i for i in all_invariants(s, kernel_tree=kernel_tree) if not ids or i.id in ids]
+    invs = [i for i in all_invariants(s) if not ids or i.id in ids]
     verdicts = {(k, i.id): eng.check(i, k) for i in invs for k in kfuncs}
     return invs, verdicts, eng.capped
 
@@ -299,11 +299,7 @@ def cmd_check(a: argparse.Namespace) -> int:
 
     s = Session(a.src, a.pre)
     kfuncs = a.kfuncs or sorted(s.inventory.kfuncs)
-    try:
-        invs, verdicts, _ = _run_checks(s, kfuncs, a.inv, a.kernel_tree)
-    except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+    invs, verdicts, _ = _run_checks(s, kfuncs, a.inv)
     bad = 0
     for k in kfuncs:
         for inv in invs:
@@ -325,11 +321,7 @@ def cmd_report(a: argparse.Namespace) -> int:
     from .session import Session
 
     s = Session(a.src, a.pre)
-    try:
-        invs, verdicts, capped = _run_checks(s, sorted(s.inventory.kfuncs), None, a.kernel_tree)
-    except (OSError, ValueError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
+    invs, verdicts, capped = _run_checks(s, sorted(s.inventory.kfuncs), None)
     if capped:
         print(
             f"error: state cap (MAX_ELEMS={MAX_ELEMS:,} per CFG node) discarded path information.",
@@ -417,7 +409,6 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--src", default=DEFAULT_SRC)
     s.add_argument("--pre", default=DEFAULT_PRE)
     s.add_argument("--inv", nargs="+", choices=("inv1", "inv2", "inv3"), help="only these invariants")
-    s.add_argument("--kernel-tree", type=Path, help="clean pinned Linux checkout for Inv2 source-reviewed contracts")
     s.add_argument("-v", "--verbose", action="store_true", help="explain every verdict")
     s.add_argument("--full", action="store_true", help="show detailed evidence at every checked site")
     s.add_argument("--no-fail", action="store_true")
@@ -427,7 +418,6 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("report", help="write the per-kfunc invariant report (Markdown)")
     s.add_argument("--src", default=DEFAULT_SRC)
     s.add_argument("--pre", default=DEFAULT_PRE)
-    s.add_argument("--kernel-tree", type=Path, help="clean pinned Linux checkout for Inv2 source-reviewed contracts")
     s.add_argument("--out", default=ROOT / "docs" / "report.md")
     s.set_defaults(fn=cmd_report)
 
