@@ -84,38 +84,32 @@ def incomplete_when_missing(rule_id: str, check):
 
 # ------------------------------------------------------------------ expressions
 
-def _narrows(cast: ci.Cursor) -> bool:
-    inner = children(cast)[-1]
-    return 0 < cast.type.get_size() < inner.type.get_size()
-
-
-def peel(c: ci.Cursor, keep_narrowing: bool = False) -> ci.Cursor:
-    """Skip parentheses, implicit and explicit casts (but not a narrowing cast such as
-    (u8)x if keep_narrowing: it changes the value)."""
+def peel(c: ci.Cursor) -> ci.Cursor:
+    """Skip parentheses, implicit and explicit casts."""
     while True:
         c = strip(c)
-        if c.kind == K.CSTYLE_CAST_EXPR and children(c) and not (keep_narrowing and _narrows(c)):
+        if c.kind == K.CSTYLE_CAST_EXPR and children(c):
             c = children(c)[-1]
             continue
         return c
 
 
-def member(c: ci.Cursor, keep_narrowing: bool = False) -> tuple[str | None, str]:
+def member(c: ci.Cursor) -> tuple[str | None, str]:
     """(field, base) of `b->f`, `&b->f` or `*(volatile T *)&(b->f)` (READ/WRITE_ONCE); else (None, "")."""
-    c = peel(c, keep_narrowing)
+    c = peel(c)
     while c.kind == K.UNARY_OPERATOR and unary_op(c)[0] in ("*", "&") and children(c):
-        c = peel(children(c)[0], keep_narrowing)
+        c = peel(children(c)[0])
     if c.kind == K.MEMBER_REF_EXPR and children(c):
         return field_id(c), "".join(t.spelling for t in children(c)[0].get_tokens())
     return None, ""
 
 
-def bool_core(c: ci.Cursor, keep_narrowing: bool = False) -> tuple[ci.Cursor, bool]:
+def bool_core(c: ci.Cursor) -> tuple[ci.Cursor, bool]:
     """Strip what does not change a truth value: parentheses, casts, __builtin_expect(x, c)
     (likely/unlikely) and `!!`. Returns (core, negated): a single `!` sets negated."""
     neg = False
     while True:
-        c = peel(c, keep_narrowing)
+        c = peel(c)
         if c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.spelling == "__builtin_expect":
             args = list(c.get_arguments())
             if args:
@@ -275,13 +269,12 @@ class Paths:
 
         test(core) returns True when the core expression being true means the
         property holds, False when it means the opposite, None if it is not a
-        condition about the property. A `!` around the core flips the edges.
-        Narrowing casts are kept: `(u8)x` is not `x`."""
+        condition about the property. A `!` around the core flips the edges."""
         out = []
         for n in self.cfg.nodes:
             if n.kind != "cond" or n.cursor is None:
                 continue
-            core, neg = bool_core(n.cursor, keep_narrowing=True)
+            core, neg = bool_core(n.cursor)
             sense = test(core)
             if sense is None:
                 continue

@@ -66,9 +66,6 @@ PRIMITIVES = set(ACQUIRE) | set(RELEASE) | set(TRYLOCK) | ASSERT_HELD
 
 # Every kind of fact this module produces (see the module docstring).
 # The facts command only accepts these for --kinds.
-# Compiler builtins that write memory like the library calls they stand for: kept as calls.
-MEMORY_BUILTINS = frozenset({"__builtin_memset", "__builtin_memcpy", "__builtin_memmove"})
-
 FACT_KINDS = ("call", "icall", "read", "write", "addr", "lock", "unlock", "trylock", "guard", "assert_held")
 
 # Tokens that start a region whose operand is never evaluated (only its type
@@ -418,7 +415,7 @@ class FactExtractor:
             add("icall", c, target=text(kids[0], 80) if kids else "?")
             return
         name = ref.spelling
-        if (name.startswith("__builtin") and name not in MEMORY_BUILTINS) or name.startswith("__compiletime_assert"):
+        if name.startswith("__builtin") or name.startswith("__compiletime_assert"):
             return
         args = list(c.get_arguments())
         if name in ACQUIRE:

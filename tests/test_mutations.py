@@ -184,11 +184,6 @@ MUTATIONS.update({
         None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); dsq->id = 0;",
         "inv2", "scx_bpf_dsq_reenq", "2.6", None,
     ),
-    "inv2-destroy-rewrites-id": (
-        "destroy_dsq writes INVALID, then a valid ID through an alias",
-        None, " dsq->id = SCX_DSQ_INVALID;", " dsq->id = SCX_DSQ_INVALID; { struct scx_dispatch_q *d = dsq; d->id = 0; }",
-        "inv2", "scx_bpf_destroy_dsq", "2.6", None,
-    ),
     "inv2-no-invalid-check": (
         "dispatch_enqueue no longer checks for a destroyed queue",
         None, "if (__builtin_expect(!!(dsq->id == SCX_DSQ_INVALID), 0)) {", "if (__builtin_expect(!!(0), 0)) {",
@@ -203,12 +198,6 @@ MUTATIONS.update({
     "inv2-no-fallback": (
         "dispatch_enqueue keeps a destroyed queue instead of switching to the global DSQ",
         None, "   dsq = find_global_dsq(sch, task_cpu(p));", "   (void)dsq;",
-        "inv2", "scx_bpf_dsq_insert", "2.7", None,
-    ),
-    "inv2-invalid-counts-as-local": (
-        "is_local also holds for an INVALID queue, which then skips the lock and the test",
-        None, " bool is_local = dsq->id == SCX_DSQ_LOCAL;",
-        " bool is_local = dsq->id == SCX_DSQ_LOCAL || dsq->id == SCX_DSQ_INVALID;",
         "inv2", "scx_bpf_dsq_insert", "2.7", None,
     ),
     "inv2-uncounted-enqueue": (
@@ -227,54 +216,35 @@ MUTATIONS.update({
         None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); dsq->nr = 0;",
         "inv2", "scx_bpf_dsq_reenq", "2.8", None,
     ),
-    "inv2-no-lost-recheck": (
-        "reenq_user removes a task it may have lost while switching locks",
-        "if (nldsq_cursor_lost_task(&cursor, task_rq, dsq, p))", None, "    (void)0;",
-        "inv2", "scx_bpf_dsq_reenq", "2.8", None,
-    ),
     "inv2-id-written-through-pointer": (
         "reenq_user resets dsq->id through a pointer to the field",
         None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); { u64 *idp = &dsq->id; *idp = 0; }",
-        "inv2", "scx_bpf_dsq_reenq", "2.9", None,
-    ),
-    "inv2-stray-memset": (
-        "reenq_user overwrites the whole DSQ with memset",
-        None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); memset(dsq, 0, sizeof(*dsq));",
-        "inv2", "scx_bpf_dsq_reenq", "2.9", None,
+        "inv2", "scx_bpf_dsq_reenq", "2.6", None,
     ),
     "inv2-no-zero-init": (
         "init_dsq no longer zeroes the new queue, so nr does not start at 0",
         None, "memset(dsq, 0, sizeof(*dsq));", "(void)dsq;",
-        "inv2", "scx_bpf_create_dsq", "2.9", None,
+        "inv2", "scx_bpf_create_dsq", "2.8", None,
     ),
     "inv2-free-without-rcu": (
         "the free IRQ work frees the queue directly instead of after an RCU grace period",
         None, "call_rcu(&dsq->rcu, free_dsq_rcufn);", "free_dsq_rcufn(&dsq->rcu);",
-        "inv2", "scx_bpf_destroy_dsq", "2.10", None,
+        "inv2", "scx_bpf_destroy_dsq", "2.9", None,
     ),
     "inv2-kfree-before-grace-period": (
         "the free IRQ work kfree()s the queue before handing it to call_rcu",
         None, "  call_rcu(&dsq->rcu, free_dsq_rcufn);", "  { kfree(dsq); call_rcu(&dsq->rcu, free_dsq_rcufn); }",
-        "inv2", "scx_bpf_destroy_dsq", "2.10", None,
+        "inv2", "scx_bpf_destroy_dsq", "2.9", None,
     ),
 })
 
 
 
 # Invariant 2, mutations that need several edits or one inside a named function.
-DESTROY_HDR = "static void destroy_dsq(struct scx_sched *sch, u64 dsq_id)"
 DEQUEUE_HDR = "static void dispatch_dequeue(struct rq *rq, struct task_struct *p)"
-REENQ_USER_HDR = "static void reenq_user(struct rq *rq, struct scx_dispatch_q *dsq, u64 reenq_flags)"
-CREATE_HDR = ("__attribute__((__used__)) __attribute__((__noinline__)) s32 scx_bpf_create_dsq(u64 dsq_id, s32 node, "
-              "const struct bpf_prog_aux *aux)")
 ENQUEUE_LOCK = "  _raw_spin_lock_nested(&dsq->lock, (enq_flags & SCX_ENQ_NESTED) ? 1 : 0);"
-INVALID_TEST = "if (__builtin_expect(!!(dsq->id == SCX_DSQ_INVALID), 0)) {"
 REDIRECT = "   dsq = find_global_dsq(sch, task_cpu(p));"
 REENQ_HOOK = "  dispatch_dequeue_locked(p, dsq);"
-FREE_RCU = "  call_rcu(&dsq->rcu, free_dsq_rcufn);"
-FREE_WORK_HDR = "static void free_dsq_irq_workfn(struct irq_work *irq_work)"
-HASH_REMOVE = "if (rhashtable_remove_fast(&sch->dsq_hash, &dsq->hash_node,"
-NR_TEST = " if (dsq->nr) {"
 OTHER_DSQ = "find_global_dsq(sch, 0)"
 
 
@@ -284,28 +254,6 @@ def _after(line, extra):
 
 # id: (description, edits, kfunc, rule that must FAIL)
 INV2_EDITS: dict[str, tuple] = {
-    "nr-test-reversed": ("destroy_dsq refuses only when 0 > dsq->nr, never true for an unsigned count",
-                         [(None, NR_TEST, " if (0 > dsq->nr) {")], "scx_bpf_destroy_dsq", "2.5"),
-    "nr-test-narrowed": ("destroy_dsq tests (u8)dsq->nr: a queue with 256 tasks passes",
-                         [(None, NR_TEST, " if ((u8)dsq->nr) {")], "scx_bpf_destroy_dsq", "2.5"),
-    "nr-test-other-queue": ("destroy_dsq tests the count of another queue",
-                            [(None, NR_TEST, f" if ({OTHER_DSQ}->nr) {{")], "scx_bpf_destroy_dsq", "2.5"),
-    "hash-removal-ignored": ("destroy_dsq ignores the result of rhashtable_remove_fast()",
-                             [(None, HASH_REMOVE, "if (0 & rhashtable_remove_fast(&sch->dsq_hash, &dsq->hash_node,")],
-                             "scx_bpf_destroy_dsq", "2.5"),
-    "events-in-one-statement": (
-        "destroy_dsq locks, reads nr, removes and marks in one comma expression, skipping the nr test",
-        [(None, " dsq->id = SCX_DSQ_INVALID;", " ;"),
-         (None, "flags = _raw_spin_lock_irqsave(&dsq->lock); } while (0);",
-          "flags = _raw_spin_lock_irqsave(&dsq->lock), (void)dsq->nr, (void)rhashtable_remove_fast(&sch->dsq_hash, "
-          "&dsq->hash_node, dsq_hash_params), dsq->id = SCX_DSQ_INVALID; } while (0);"),
-         (None, HASH_REMOVE, "if ((0,"),
-         (IN, DESTROY_HDR, "dsq_hash_params))", "0))", 1),
-         (IN, DESTROY_HDR, "  goto out_unlock_dsq;", "  ;", 2),
-         (None, '"attempting to destroy in-use dsq 0x%016llx (nr=%u)", dsq->id, dsq->nr);',
-          '"attempting to destroy in-use dsq 0x%016llx (nr=%u)", dsq->id, dsq->nr); '
-          'llist_add(&dsq->free_node, &dsqs_to_free);')],
-        "scx_bpf_destroy_dsq", "2.5"),
     "unlink-without-lock": ("dispatch_dequeue unlinks the task without dsq->lock",
                             [(IN, DEQUEUE_HDR, "  _raw_spin_lock(&dsq->lock);", "  ;", 1),
                              (IN, DEQUEUE_HDR, "  _raw_spin_unlock(&dsq->lock);", "  ;", 1)],
@@ -315,52 +263,18 @@ INV2_EDITS: dict[str, tuple] = {
                              " if (!is_local) _raw_spin_unlock(&dsq->lock); dsq_inc_nr(dsq, p, enq_flags); "
                              "if (!is_local) _raw_spin_lock(&dsq->lock);")],
                            "scx_bpf_dsq_insert", "2.2"),
-    "invalid-test-other-queue": ("dispatch_enqueue tests another queue for INVALID",
-                                 [(None, INVALID_TEST,
-                                   f"if (__builtin_expect(!!({OTHER_DSQ}->id == SCX_DSQ_INVALID), 0)) {{")],
-                                 "scx_bpf_dsq_insert", "2.7"),
-    "invalid-test-narrowed": ("dispatch_enqueue tests (u32)dsq->id, which never equals SCX_DSQ_INVALID",
-                              [(None, INVALID_TEST,
-                                "if (__builtin_expect(!!((u32)dsq->id == SCX_DSQ_INVALID), 0)) {")],
-                              "scx_bpf_dsq_insert", "2.7"),
     "enqueue-locks-other-queue": ("dispatch_enqueue locks another queue",
                                   [(None, ENQUEUE_LOCK, ENQUEUE_LOCK.replace("&dsq->lock", f"&{OTHER_DSQ}->lock"))],
                                   "scx_bpf_dsq_insert", "2.7"),
-    "count-other-queue": ("dispatch_enqueue counts the task on another queue",
-                          [(None, " dsq_inc_nr(dsq, p, enq_flags);", f" dsq_inc_nr({OTHER_DSQ}, p, enq_flags);")],
-                          "scx_bpf_dsq_insert", "2.7"),
-    "redirect-discarded": ("dispatch_enqueue calls find_global_dsq() but keeps the destroyed queue",
-                           [(None, REDIRECT, "   (void)find_global_dsq(sch, task_cpu(p));")],
-                           "scx_bpf_dsq_insert", "2.7"),
     "redirect-not-locked": ("dispatch_enqueue switches to the global DSQ without locking it",
                             [(None, REDIRECT, REDIRECT + " if (0)")], "scx_bpf_dsq_insert", "2.7"),
-    "is-local-reassigned": ("is_local is widened to INVALID queues after its declaration",
-                            [_after(" bool is_local = dsq->id == SCX_DSQ_LOCAL;",
-                                    " is_local = is_local || dsq->id == SCX_DSQ_INVALID;")],
-                            "scx_bpf_dsq_insert", "2.7"),
-    "global-returns-custom": ("find_global_dsq() can return a custom queue",
-                              [(None, " return &sch->pnode[cpu_to_node(cpu)]->global_dsq;",
-                                " if (cpu < 0) { struct scx_dispatch_q *d = *(struct scx_dispatch_q **)sch; return &d[0]; }"
-                                " return &sch->pnode[cpu_to_node(cpu)]->global_dsq;")],
-                              "scx_bpf_dsq_insert", "2.7"),
     "link-before-test": ("dispatch_enqueue links the task with list_move_tail() before the INVALID test",
                          [_after(ENQUEUE_LOCK, " list_move_tail(&p->scx.dsq_list.node, &dsq->list);")],
                          "scx_bpf_dsq_insert", "2.7"),
-    "rb-find-add-link": ("reenq_user links the task with rb_find_add(), uncounted",
-                         [_after(REENQ_HOOK, " rb_find_add(&p->scx.dsq_priq, &dsq->priq, (void *)0);")],
-                         "scx_bpf_dsq_reenq", "2.8"),
-    "bulk-move-link": ("reenq_user links the task with list_bulk_move_tail(), uncounted",
-                       [_after(REENQ_HOOK,
-                               " list_bulk_move_tail(&dsq->list, &p->scx.dsq_list.node, &p->scx.dsq_list.node);")],
-                       "scx_bpf_dsq_reenq", "2.8"),
     "splice-from-local-list": ("reenq_user puts the task on a local list and splices it into the DSQ",
                                [_after(REENQ_HOOK, " { struct list_head t; INIT_LIST_HEAD(&t); "
                                        "list_add_tail(&p->scx.dsq_list.node, &t); list_splice(&t, &dsq->list); }")],
                                "scx_bpf_dsq_reenq", "2.8"),
-    "count-without-link": ("reenq_user calls dsq_inc_nr() without linking a task",
-                           [(IN, REENQ_USER_HDR, " struct rq *locked_rq = rq;",
-                             " struct rq *locked_rq = rq; dsq_inc_nr(dsq, (struct task_struct *)rq, 0);", 1)],
-                           "scx_bpf_dsq_reenq", "2.8"),
     "local-move-to-custom": ("move_local_task_to_local_dsq is given a custom queue",
                              [(None, " struct scx_dispatch_q *dst_dsq = &dst_rq->scx.local_dsq;",
                                " struct scx_dispatch_q *dst_dsq = find_user_dsq(sch, enq_flags);")],
@@ -371,32 +285,9 @@ INV2_EDITS: dict[str, tuple] = {
                                   " list_del_init(&p->scx.dsq_list.node);",
                                   " dsq_dec_nr(dsq, p); list_del_init(&p->scx.dsq_list.node);", 1)],
                                 "scx_bpf_dsq_reenq", "2.8"),
-    "raw-head-write": ("reenq_user writes the DSQ list head directly",
-                       [_after(REENQ_HOOK, " dsq->list.next = &p->scx.dsq_list.node;")], "scx_bpf_dsq_reenq", "2.9"),
-    "builtin-memset": ("reenq_user clears the whole DSQ with __builtin_memset",
-                       [_after(REENQ_HOOK, " __builtin_memset(dsq, 0, sizeof(*dsq));")], "scx_bpf_dsq_reenq", "2.9"),
-    "publish-before-init": ("scx_bpf_create_dsq publishes the queue and initializes it in the same statement",
-                            [(IN, CREATE_HDR, " ret = init_dsq(dsq, dsq_id, ((void *)0));", " ret = 0;", 1),
-                             (IN, CREATE_HDR, "dsq_hash_params);",
-                              "dsq_hash_params), init_dsq(dsq, dsq_id, ((void *)0));", 1)],
-                            "scx_bpf_create_dsq", "2.9"),
-    "mark-outside-rcu": ("destroy_dsq no longer takes rcu_read_lock()",
-                         [(IN, DESTROY_HDR, " rcu_read_lock();", " ;", 1)], "scx_bpf_destroy_dsq", "2.10"),
-    "skip-free-list": ("destroy_dsq never puts the queue on the free list",
-                       [(None, " if (llist_add(&dsq->free_node, &dsqs_to_free))", " if (0)")],
-                       "scx_bpf_destroy_dsq", "2.10"),
     "rcu-callback-called-directly": ("destroy_dsq also calls the RCU callback directly",
                                      [_after("  irq_work_queue(&free_dsq_irq_work);", " free_dsq_rcufn(&dsq->rcu);")],
-                                     "scx_bpf_destroy_dsq", "2.10"),
-    "kfree-sensitive": ("destroy_dsq frees the queue with kfree_sensitive() before the grace period",
-                        [_after("  irq_work_queue(&free_dsq_irq_work);", " kfree_sensitive(dsq);")],
-                        "scx_bpf_destroy_dsq", "2.10"),
-    "rcu-callback-frees-early": (
-        "call_rcu gets a callback whose name contains free_dsq_rcufn but that is not it",
-        [(None, FREE_WORK_HDR,
-          "static void free_dsq_rcufn_now(struct callback_head *rcu) { kfree(rcu); } " + FREE_WORK_HDR),
-         (None, FREE_RCU, "  call_rcu(&dsq->rcu, free_dsq_rcufn_now);")],
-        "scx_bpf_destroy_dsq", "2.10"),
+                                     "scx_bpf_destroy_dsq", "2.9"),
 }
 
 

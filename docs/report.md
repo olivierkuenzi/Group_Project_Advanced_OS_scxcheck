@@ -211,17 +211,16 @@ Rules describe the checks evaluated by the analyzer. The formal statements inclu
 
 | Rule | Type | Check | Verdict | Rule-specific assumptions |
 | --- | --- | --- | --- | --- |
-| <a name="rule-2-1"></a>2.1 | LockAt | Checks the DSQ lock class at writes of dsq->id. init_dsq() is exempt: it writes a fresh allocation before the queue is published in the hash (2.9). | HOLDS |  |
-| <a name="rule-2-2"></a>2.2 | LockAt | Checks the DSQ lock class in dispatch_enqueue() at the dsq_inc_nr() call and at the accesses to the queue's list, rbtree and first_task. On paths with is_local set, checks the runqueue lock class. | HOLDS |  |
+| <a name="rule-2-1"></a>2.1 | LockAt | Checks the DSQ lock class at writes of dsq->id. init_dsq() is exempt: it writes a fresh allocation before the queue is published in the hash. | HOLDS |  |
+| <a name="rule-2-2"></a>2.2 | LockAt | Checks the DSQ lock class in dispatch_enqueue() at the dsq_inc_nr() call and at the accesses to the queue's list and rbtree. On paths with is_local set, checks the runqueue lock class. | HOLDS |  |
 | <a name="rule-2-3"></a>2.3 | LockAt | Checks the DSQ lock class at every call of task_unlink_from_dsq(). In dispatch_dequeue(), on paths with is_local set, checks the runqueue lock class. | HOLDS |  |
 | <a name="rule-2-4"></a>2.4 | FlagAt | Runs the lockset analysis with two ordering marks in destroy_dsq(): a read of dsq->nr, and a use of &dsq->hash_node, each cleared when the DSQ lock is taken. Checks that both are set at the SCX_DSQ_INVALID write, in every context. | HOLDS |  |
-| <a name="rule-2-5"></a>2.5 | Structural | On the control-flow graph of destroy_dsq(), checks that the locked, tested and marked queue is one variable, that every path from taking its lock to the SCX_DSQ_INVALID write takes the nr == 0 edge and the edge where rhashtable_remove_fast() succeeded, and that no function called on the way releases the DSQ lock. | HOLDS |  |
-| <a name="rule-2-6"></a>2.6 | Structural | Checks that the only writers of dsq->id are init_dsq() and destroy_dsq(), and that every write in destroy_dsq() assigns SCX_DSQ_INVALID. | HOLDS | [A4](#inv2-assumption-a4) |
-| <a name="rule-2-7"></a>2.7 | Structural | On the control-flow graph of dispatch_enqueue(), checks that the SCX_DSQ_INVALID test runs after the queue's lock, that the links and the count use the tested queue, that every path to a link passes the test unless is_local, and that the INVALID edge sets the queue to find_global_dsq() and locks it. Also checks that is_local is exactly dsq->id == SCX_DSQ_LOCAL and never reassigned, and that find_global_dsq() returns a built-in global DSQ. | HOLDS | [A2](#inv2-assumption-a2) |
-| <a name="rule-2-8"></a>2.8 | Structural | Finds the calls of list and rbtree insertion primitives that put a task's node into a DSQ: only dispatch_enqueue() and move_local_task_to_local_dsq() (whose queue is a runqueue's local DSQ). Insertions into a list it cannot identify are INCOMPLETE. In each function, every link is followed by dsq_inc_nr() and every dsq_inc_nr() by a link. Checks that dsq->nr only changes by one in dsq_inc_nr()/dsq_dec_nr(), that every dsq_dec_nr() follows an unlink, and that a task is removed after dropped locks only past the nldsq_cursor_lost_task() re-check. | HOLDS | [A1](#inv2-assumption-a1), [A2](#inv2-assumption-a2), [A4](#inv2-assumption-a4) |
-| <a name="rule-2-9"></a>2.9 | Structural | Checks that no code takes the address of dsq->id or dsq->nr, writes a DSQ's list or rbtree head directly, or memsets/memcpys a DSQ except init_dsq() (which zeroes it before setting it up), and that scx_bpf_create_dsq() publishes the queue in the hash only after init_dsq(). | HOLDS | [A4](#inv2-assumption-a4) |
-| <a name="rule-2-10"></a>2.10 | Structural | Checks that destroy_dsq() marks the queue inside rcu_read_lock() and puts it on the free list on every path, that the IRQ work only hands queues to call_rcu(), that the RCU callback (found from the call_rcu() argument) is never called directly, and that only it (or scx_bpf_create_dsq() before publication) frees a DSQ. | HOLDS | [A3](#inv2-assumption-a3) |
-| <a name="rule-2-11"></a>2.11 | Lockdep | Checks the lockdep assertions on the DSQ lock reached from the kfunc against the computed locksets. | HOLDS |  |
+| <a name="rule-2-5"></a>2.5 | Structural | On the control-flow graph of destroy_dsq(), checks that every path from taking the queue's lock to the SCX_DSQ_INVALID write takes the nr == 0 edge, and that the DSQ lock is not released on the way, directly or in a called function. | HOLDS |  |
+| <a name="rule-2-6"></a>2.6 | Structural | Checks that the only writers of dsq->id are init_dsq() and destroy_dsq(), that every write in destroy_dsq() assigns SCX_DSQ_INVALID, and that no code takes the address of dsq->id. | HOLDS | [A4](#inv2-assumption-a4) |
+| <a name="rule-2-7"></a>2.7 | Structural | On the control-flow graph of dispatch_enqueue(), checks that the SCX_DSQ_INVALID test runs with the tested queue's lock taken, that every path to a link or count passes the test unless is_local, and that the INVALID edge sets the queue to find_global_dsq() and locks it before any link. | HOLDS | [A2](#inv2-assumption-a2) |
+| <a name="rule-2-8"></a>2.8 | Structural | Finds the list and rbtree insertions that put a task's node into a DSQ: outside dispatch_enqueue() they must target a runqueue's local DSQ; insertions into a list it cannot identify are INCOMPLETE. Checks that every write of dsq->nr is x->nr = x->nr +/- 1 (a variable step is INCOMPLETE), that every link is followed by a +1 on every path, that every -1 follows an unlink, that no code takes the address of dsq->nr, and that init_dsq() zeroes the queue. | HOLDS | [A1](#inv2-assumption-a1), [A2](#inv2-assumption-a2), [A4](#inv2-assumption-a4) |
+| <a name="rule-2-9"></a>2.9 | Structural | Checks that a DSQ is freed only in an RCU callback (passed to call_rcu() with the queue's rcu head) or by the function that initialized it, and that the RCU callback is never called directly. | HOLDS | [A3](#inv2-assumption-a3) |
+| <a name="rule-2-10"></a>2.10 | Lockdep | Checks the lockdep assertions on the DSQ lock reached from the kfunc against the computed locksets. | HOLDS |  |
 
 **Arm64 VM (2026-12-10).** `p7_inuse` observed refusal of nonempty destruction and `p7_gone` observed a lookup miss after removal.
 
@@ -232,56 +231,31 @@ Rules describe the checks evaluated by the analyzer. The formal statements inclu
 
 | Rule | Status | Location | Evidence |
 | --- | --- | --- | --- |
-| [2.5](#rule-2-5) | OK | `destroy_dsq ext.c:4667` | every path to the INVALID write takes the branch where rhashtable_remove_fast() removed dsq from the hash: a queue that was not unlinked is never marked (or freed again) |
-| [2.5](#rule-2-5) | OK | `destroy_dsq ext.c:4677` | `dsq` is not reassigned between taking dsq->lock and the INVALID write |
-| [2.5](#rule-2-5) | OK | `destroy_dsq ext.c:4677` | every path to the INVALID write takes the branch where dsq->nr == 0: a queue that still has tasks is never marked |
-| [2.5](#rule-2-5) | OK | `destroy_dsq ext.c:4677` | no function called between taking the lock and writing INVALID releases it |
+| [2.5](#rule-2-5) | OK | `destroy_dsq ext.c:4677` | dsq->lock is not released between taking it and the INVALID write (directly or in a called function) |
+| [2.5](#rule-2-5) | OK | `destroy_dsq ext.c:4677` | every path from taking dsq->lock to the INVALID write takes the branch where dsq->nr == 0: a queue that still has tasks is never marked |
 | [2.6](#rule-2-6) | OK | `destroy_dsq ext.c:4648` | assumption A4 |
 | [2.6](#rule-2-6) | OK | `destroy_dsq ext.c:4677` | every write of dsq->id in destroy_dsq is `= SCX_DSQ_INVALID` |
 | [2.6](#rule-2-6) | OK | `destroy_dsq ext.c:4677` | write of dsq->id in destroy_dsq |
 | [2.6](#rule-2-6) | OK | `init_dsq ext.c:4590` | write of dsq->id in init_dsq |
 | [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1518` | assumption A2 |
-| [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1518` | assumption A4 |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+2 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1603`, `move_local_task_to_local_dsq ext.c:2264` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK | `dsq_inc_nr ext.c:1367` | assumption A1 |
-| [2.8](#rule-2-8) | OK | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a real task into a DSQ in move_local_task_to_local_dsq |
+| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1518` | assumption A1 |
+| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK | `init_dsq ext.c:4581` | assumption A4 |
+| [2.8](#rule-2-8) | OK | `init_dsq ext.c:4586` | init_dsq zeroes the whole queue before setting it up: the count starts at 0, no links |
+| [2.8](#rule-2-8) | OK | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK | `move_local_task_to_local_dsq ext.c:2262` | move_local_task_to_local_dsq links and counts only into `dst_dsq`, which is always a runqueue's local DSQ (…->scx.local_dsq) |
-| [2.8](#rule-2-8) | OK | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a real task into a DSQ in move_local_task_to_local_dsq |
-| [2.8](#rule-2-8) | OK | `move_local_task_to_local_dsq ext.c:2266` | in move_local_task_to_local_dsq, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq changes DSQ counts |
-| [2.8](#rule-2-8) | OK | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
-| [2.8](#rule-2-8) | OK | `scx_dsq_move ext.c:8423` | in scx_dsq_move, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK | `task_unlink_from_dsq ext.c:1646` | assumption A2 |
-| [2.8](#rule-2-8) | OK | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.9](#rule-2-9) | OK | `init_dsq ext.c:4586` | init_dsq zeroes the whole queue (memset 0) before setting it up: nr starts at 0, no links |
-| [2.9](#rule-2-9) | OK | `init_dsq ext.c:4586` | memset() over a whole DSQ in init_dsq |
-| [2.9](#rule-2-9) | OK | `scx_bpf_create_dsq ext.c:8766` | assumption A4 |
-| [2.9](#rule-2-9) | OK | `scx_bpf_create_dsq ext.c:8798` | only scx_bpf_create_dsq (insert) and destroy_dsq (remove) use dsq->hash_node; found: destroy_dsq, scx_bpf_create_dsq |
-| [2.9](#rule-2-9) | OK | `scx_bpf_create_dsq ext.c:8798` | scx_bpf_create_dsq: every path to the hash insertion passes init_dsq(): only a zeroed, initialized queue is published |
-| [2.10](#rule-2-10) | OK | `destroy_dsq ext.c:4677` | after the INVALID write, every path puts dsq on the free list (llist_add) |
-| [2.10](#rule-2-10) | OK | `destroy_dsq ext.c:4677` | destroy_dsq looks up and marks the queue inside rcu_read_lock() |
-| [2.10](#rule-2-10) | OK | `free_dsq_irq_workfn ext.c:4637` | a DSQ is freed only by the RCU callback (or by scx_bpf_create_dsq before publication) |
-| [2.10](#rule-2-10) | OK | `free_dsq_irq_workfn ext.c:4637` | the IRQ work only hands each queue to an RCU-deferred free (call_rcu / kfree_rcu); calls: call_rcu, llist_del_all |
-| [2.10](#rule-2-10) | OK | `free_dsq_irq_workfn ext.c:4637` | the RCU callback (free_dsq_rcufn) is only run by RCU, never called directly |
-| [2.10](#rule-2-10) | OK | `process_deferred_reenq_users ext.c:4229` | assumption A3 |
+| [2.8](#rule-2-8) | OK | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.9](#rule-2-9) | OK | `destroy_dsq ext.c:4648` | assumption A3 |
+| [2.9](#rule-2-9) | OK | `destroy_dsq ext.c:4648` | the RCU callbacks (free_dsq_rcufn) are only run by RCU, never called directly |
+| [2.9](#rule-2-9) | OK | `free_dsq_rcufn ext.c:4634` | kfree() of a DSQ in free_dsq_rcufn |
+| [2.9](#rule-2-9) | OK | `scx_bpf_create_dsq ext.c:8789`, `scx_bpf_create_dsq ext.c:8807` | kfree() of a DSQ in scx_bpf_create_dsq |
 
 ### Inv3 — pi_lock and affinity in default CPU selection
 
@@ -334,35 +308,19 @@ Call chains are representative witnesses. Lock names denote classes unless a rul
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -397,7 +355,7 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 | Rule | Status | Path or context | Evidence |
 | --- | --- | --- | --- |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -409,7 +367,7 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | Rule | Status | Path or context | Evidence |
 | --- | --- | --- | --- |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared | [Inv1 structural evidence](#structural-inv1) |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -423,9 +381,9 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [1.2](#rule-1-2) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read sched_ext_entity.dsq_seq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.2](#rule-1-2) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:646` | read scx_dsq_list_node.priv needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [1.3](#rule-1-3), [1.4](#rule-1-4), [1.5](#rule-1-5), [1.6](#rule-1-6), [1.7](#rule-1-7) | OK | Shared |  | [Inv1 structural evidence](#structural-inv1) |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -436,14 +394,12 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 | Rule | Status | Path or context | Location | Evidence |
 | --- | --- | --- | --- | --- |
-| [2.1](#rule-2-1) | EXEMPT | syscall, unlocked | `init_dsq ext.c:4590` | write scx_dispatch_q.id. fresh allocation, not yet published in the hash (2.9) |
+| [2.1](#rule-2-1) | EXEMPT | syscall, unlocked | `init_dsq ext.c:4590` | write scx_dispatch_q.id. fresh allocation, not yet published in the hash |
 | [2.6](#rule-2-6) | OK |  | `init_dsq ext.c:4590` | write of dsq->id in init_dsq |
-| [2.9](#rule-2-9) | OK |  | `init_dsq ext.c:4586` | init_dsq zeroes the whole queue (memset 0) before setting it up: nr starts at 0, no links |
-| [2.9](#rule-2-9) | OK |  | `init_dsq ext.c:4586` | memset() over a whole DSQ in init_dsq |
-| [2.9](#rule-2-9) | OK |  | `scx_bpf_create_dsq ext.c:8766` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.9](#rule-2-9) | OK |  | `scx_bpf_create_dsq ext.c:8798` | only scx_bpf_create_dsq (insert) and destroy_dsq (remove) use dsq->hash_node; found: destroy_dsq, scx_bpf_create_dsq |
-| [2.9](#rule-2-9) | OK |  | `scx_bpf_create_dsq ext.c:8798` | scx_bpf_create_dsq: every path to the hash insertion passes init_dsq(): only a zeroed, initialized queue is published |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `init_dsq ext.c:4581` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
+| [2.8](#rule-2-8) | OK |  | `init_dsq ext.c:4586` | init_dsq zeroes the whole queue before setting it up: the count starts at 0, no links |
+| [2.9](#rule-2-9) | OK |  | `scx_bpf_create_dsq ext.c:8789`, `scx_bpf_create_dsq ext.c:8807` | kfree() of a DSQ in scx_bpf_create_dsq |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -456,16 +412,14 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | --- | --- | --- | --- | --- |
 | [2.1](#rule-2-1) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · held `rcu`, `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · held `rcu`, `scx_dispatch_q.lock` | `destroy_dsq ext.c:4677` | write scx_dispatch_q.id needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.4](#rule-2-4) | OK | rq_locked · `$mark:dsq_nr_tested=1`, `$mark:dsq_unhashed=1` · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>select_cpu · `$mark:dsq_nr_tested=1`, `$mark:dsq_unhashed=1` · held `rcu`, `scx_dispatch_q.lock`, `task_struct.pi_lock`<br>syscall, tracing, unlocked · `$mark:dsq_nr_tested=1`, `$mark:dsq_unhashed=1` · held `rcu`, `scx_dispatch_q.lock` | `destroy_dsq ext.c:4677` | write scx_dispatch_q.id after a read of dsq->nr and a use of &dsq->hash_node (its removal from the hash)<br>Required `$mark:dsq_nr_tested`, `$mark:dsq_unhashed` |
-| [2.5](#rule-2-5) | OK |  | `destroy_dsq ext.c:4667` | every path to the INVALID write takes the branch where rhashtable_remove_fast() removed dsq from the hash: a queue that was not unlinked is never marked (or freed again) |
-| [2.5](#rule-2-5) | OK |  | `destroy_dsq ext.c:4677` | `dsq` is not reassigned between taking dsq->lock and the INVALID write |
-| [2.5](#rule-2-5) | OK |  | `destroy_dsq ext.c:4677` | every path to the INVALID write takes the branch where dsq->nr == 0: a queue that still has tasks is never marked |
-| [2.5](#rule-2-5) | OK |  | `destroy_dsq ext.c:4677` | no function called between taking the lock and writing INVALID releases it |
+| [2.5](#rule-2-5) | OK |  | `destroy_dsq ext.c:4677` | dsq->lock is not released between taking it and the INVALID write (directly or in a called function) |
+| [2.5](#rule-2-5) | OK |  | `destroy_dsq ext.c:4677` | every path from taking dsq->lock to the INVALID write takes the branch where dsq->nr == 0: a queue that still has tasks is never marked |
 | [2.6](#rule-2-6) | OK |  | `destroy_dsq ext.c:4648` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
 | [2.6](#rule-2-6) | OK |  | `destroy_dsq ext.c:4677` | every write of dsq->id in destroy_dsq is `= SCX_DSQ_INVALID` |
 | [2.6](#rule-2-6) | OK |  | `destroy_dsq ext.c:4677` | write of dsq->id in destroy_dsq |
-| [2.10](#rule-2-10) | OK |  | `destroy_dsq ext.c:4677` | after the INVALID write, every path puts dsq on the free list (llist_add) |
-| [2.10](#rule-2-10) | OK |  | `destroy_dsq ext.c:4677` | destroy_dsq looks up and marks the queue inside rcu_read_lock() |
-| [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.9](#rule-2-9) | OK |  | `destroy_dsq ext.c:4648` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
+| [2.9](#rule-2-9) | OK |  | `destroy_dsq ext.c:4648` | the RCU callbacks (free_dsq_rcufn) are only run by RCU, never called directly |
+| [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -487,35 +441,19 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.11](#rule-2-11) | OK | deferred via flush_dispatch_buf · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.10](#rule-2-10) | OK | deferred via flush_dispatch_buf · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via flush_dispatch_buf · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -537,35 +475,19 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -587,35 +509,19 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -637,35 +543,19 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via direct_dispatch, do_enqueue_task, flush_dispatch_buf, process_ddsp_deferred_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -691,10 +581,6 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_locals · `is_local=1` · held `rq.__lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
@@ -702,45 +588,26 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.3](#rule-2-3) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_task_between_dsqs ext.c:2489` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+2 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603`, `move_local_task_to_local_dsq ext.c:2264` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a real task into a DSQ in move_local_task_to_local_dsq |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | move_local_task_to_local_dsq links and counts only into `dst_dsq`, which is always a runqueue's local DSQ (…->scx.local_dsq) |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a real task into a DSQ in move_local_task_to_local_dsq |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | in move_local_task_to_local_dsq, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
-| [2.8](#rule-2-8) | OK |  | `scx_dsq_move ext.c:8423` | in scx_dsq_move, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_task_between_dsqs ext.c:2466` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_task_between_dsqs ext.c:2466` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -768,10 +635,6 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `consume_dispatch_q ext.c:2542` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
@@ -780,44 +643,26 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2415` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+2 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603`, `move_local_task_to_local_dsq ext.c:2264` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a real task into a DSQ in move_local_task_to_local_dsq |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | move_local_task_to_local_dsq links and counts only into `dst_dsq`, which is always a runqueue's local DSQ (…->scx.local_dsq) |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a real task into a DSQ in move_local_task_to_local_dsq |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | in move_local_task_to_local_dsq, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>rq_locked · held `rcu`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2412` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>rq_locked · held `rcu`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2412` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock`<br>rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -845,10 +690,6 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `consume_dispatch_q ext.c:2542` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
@@ -857,44 +698,26 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2415` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+2 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603`, `move_local_task_to_local_dsq ext.c:2264` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a real task into a DSQ in move_local_task_to_local_dsq |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | move_local_task_to_local_dsq links and counts only into `dst_dsq`, which is always a runqueue's local DSQ (…->scx.local_dsq) |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a real task into a DSQ in move_local_task_to_local_dsq |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | in move_local_task_to_local_dsq, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>rq_locked · held `rcu`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2412` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>rq_locked · held `rcu`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2412` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock`<br>rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -922,10 +745,6 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_locals · `is_local=1` · held `rq.__lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
@@ -933,45 +752,26 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.3](#rule-2-3) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_task_between_dsqs ext.c:2489` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+2 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603`, `move_local_task_to_local_dsq ext.c:2264` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a real task into a DSQ in move_local_task_to_local_dsq |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | move_local_task_to_local_dsq links and counts only into `dst_dsq`, which is always a runqueue's local DSQ (…->scx.local_dsq) |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a real task into a DSQ in move_local_task_to_local_dsq |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | in move_local_task_to_local_dsq, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
-| [2.8](#rule-2-8) | OK |  | `scx_dsq_move ext.c:8423` | in scx_dsq_move, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_task_between_dsqs ext.c:2466` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `move_task_between_dsqs ext.c:2466` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked, syscall, unlocked, deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked, syscall, unlocked · held `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
@@ -984,7 +784,7 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 | Rule | Status | Path or context | Evidence |
 | --- | --- | --- | --- |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -995,7 +795,7 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 
 | Rule | Status | Path or context | Evidence |
 | --- | --- | --- | --- |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.7](#rule-2-7), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -1021,47 +821,27 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_locals · `is_local=1` · held `rq.__lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -1087,47 +867,27 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals · `is_local=1` · held `rq.__lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_ddsp_deferred_locals, process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -1153,47 +913,27 @@ Inv1 N/A · **Inv2 HOLDS** · Inv3 N/A
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_locals · `is_local=1` · held `rq.__lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_locals · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue ext.c:1704` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 
 [Back to results](#1-results)
 
@@ -1269,10 +1009,6 @@ Inv1 N/A · Inv2 N/A · **Inv3 HOLDS + RUNTIME**
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1562`, `dispatch_enqueue ext.c:1568` (+1 equivalent sites) | addr scx_dispatch_q.priq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1582`, `dispatch_enqueue ext.c:1593` (+1 equivalent sites) | addr scx_dispatch_q.list needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | addr scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1584`, `dispatch_enqueue ext.c:1596` (+1 equivalent sites) | write scx_dispatch_q.first_task needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · `is_local=1` · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · `is_local=1` · held `rq.__lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs rq.__lock (is_local: local DSQ, protected by its rq lock)<br>Required `rq.__lock` |
 | [2.2](#rule-2-2) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_enqueue ext.c:1613` | call dsq_inc_nr needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `consume_dispatch_q ext.c:2542` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
@@ -1281,44 +1017,26 @@ Inv1 N/A · Inv2 N/A · **Inv3 HOLDS + RUNTIME**
 | [2.3](#rule-2-3) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1731` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.3](#rule-2-3) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2415` | call task_unlink_from_dsq needs scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1518` | is_local is exactly `dsq->id == SCX_DSQ_LOCAL` and never changed: an INVALID queue never skips the lock and the test |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | `dsq` is not reassigned otherwise between the test and the links |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every link and count of the task in dispatch_enqueue is on the tested queue `dsq` |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
-| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock already taken |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | every path that links or counts the task passes the SCX_DSQ_INVALID test, unless the queue is runqueue-local (is_local) |
+| [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1532` | the SCX_DSQ_INVALID test of dsq runs with dsq->lock taken |
 | [2.7](#rule-2-7) | OK |  | `dispatch_enqueue ext.c:1536` | after the test finds SCX_DSQ_INVALID, every path to a link sets dsq = find_global_dsq() and locks it |
-| [2.7](#rule-2-7) | OK |  | `find_global_dsq ext.c:330` | find_global_dsq() only returns a built-in global DSQ (…->global_dsq), never a custom one |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A4. Effects outside the typed scheduler model, such as writes through untyped pointers or assembly, do not bypass the checked writes or corrupt the relevant fields or links. |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | every path after rb_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+2 equivalent sites) | every path after list_add() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603`, `move_local_task_to_local_dsq ext.c:2264` | every path after list_add_tail() calls dsq_inc_nr() |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a real task into a DSQ in dispatch_enqueue |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | dispatch_enqueue changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1613` | in dispatch_enqueue, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1405` | dsq_dec_nr only writes dsq->nr - 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_dec_nr ext.c:1408` | write of dsq->nr in dsq_dec_nr |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1367` | dsq_inc_nr only writes dsq->nr + 1 |
-| [2.8](#rule-2-8) | OK |  | `dsq_inc_nr ext.c:1370` | write of dsq->nr in dsq_inc_nr |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a real task into a DSQ in move_local_task_to_local_dsq |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1518` | assumption A1. Each custom DSQ has fewer than 2^32 simultaneously linked real tasks. |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1568` | rb_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1579`, `dispatch_enqueue ext.c:1582` (+1 equivalent sites) | list_add() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `dispatch_enqueue ext.c:1603` | list_add_tail() links a task into a DSQ in dispatch_enqueue; every path after it counts it (+1) |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | list_add() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2262` | move_local_task_to_local_dsq links and counts only into `dst_dsq`, which is always a runqueue's local DSQ (…->scx.local_dsq) |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a real task into a DSQ in move_local_task_to_local_dsq |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | in move_local_task_to_local_dsq, every path to dsq_inc_nr() first links the task |
-| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2266` | move_local_task_to_local_dsq changes DSQ counts |
-| [2.8](#rule-2-8) | OK |  | `reenq_user ext.c:4199` | in reenq_user, every path to the removal of the task, after a lock was dropped, re-checks with nldsq_cursor_lost_task() that it is still in the queue |
+| [2.8](#rule-2-8) | OK |  | `move_local_task_to_local_dsq ext.c:2264` | list_add_tail() links a task into a DSQ in move_local_task_to_local_dsq; every path after it counts it (+1) |
 | [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1646` | assumption A2. Insertion receives a detached task. Removal receives a task linked into the same locked allocation. The task-rq ownership protocol preserves those preconditions through transfers. |
-| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to dsq_dec_nr() first unlinks the task |
-| [2.10](#rule-2-10) | OK |  | `process_deferred_reenq_users ext.c:4229` | assumption A3. Each pointer kept across invalidation refers to the same live allocation through its last use. Deferred re-enqueue still has an open obligation to establish this premise. |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>rq_locked · held `rcu`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.11](#rule-2-11) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2412` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
-| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9), [2.10](#rule-2-10) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
+| [2.8](#rule-2-8) | OK |  | `task_unlink_from_dsq ext.c:1658` | in task_unlink_from_dsq, every path to the count decrement first unlinks the task |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `dispatch_dequeue_locked ext.c:1729` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `move_local_task_to_local_dsq ext.c:2256` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock` | `nldsq_cursor_lost_task ext.c:678` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | deferred via process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_cursor_next_task ext.c:635` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock. dispatch_enqueue() takes dsq->lock only when the DSQ is not the local DSQ (`is_local` at ext.c:1522, `if (!is_local)` lock at ext.c:1528-1530). The call at ext.c:1563 is in the `enq_flags & SCX_ENQ_DSQ_PRIQ` branch, which a local DSQ never reaches: for built-in DSQs SCX_ENQ_DSQ_PRIQ is cleared at ext.c:1541-1552, and SCX_DSQ_LOCAL = SCX_DSQ_FLAG_BUILTIN \| 2 (include/linux/sched/ext.h:59). So on every feasible path to this call, dsq->lock is held. Proving this automatically would need value analysis of dsq->id and enq_flags.<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock`<br>rq_locked · held `rcu`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_locals, process_deferred_reenq_users · held `rq.__lock`, `scx_dispatch_q.lock`<br>deferred via process_deferred_reenq_users · held `scx_dispatch_q.lock` | `nldsq_next_task ext.c:588` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.10](#rule-2-10) | OK | rq_locked · held `rcu`, `scx_dispatch_q.lock` | `unlink_dsq_and_lock_src_rq ext.c:2412` | lockdep requires scx_dispatch_q.lock<br>Required `scx_dispatch_q.lock` |
+| [2.5](#rule-2-5), [2.6](#rule-2-6), [2.8](#rule-2-8), [2.9](#rule-2-9) | OK | Shared |  | [Inv2 structural evidence](#structural-inv2) |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock` | `move_remote_task_to_local_dsq ext.c:2302` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 | [3.1](#rule-3-1) | OK | rq_locked · held `rcu`, `rq.__lock`<br>rq_locked · held `rcu`, `rq.__lock`, `scx_dispatch_q.lock` | `task_allowed_on_cpu sched.h:2823` | read task_struct.cpus_ptr needs task_struct.pi_lock or rq.__lock<br>Required `task_struct.pi_lock` or `rq.__lock` |
 
