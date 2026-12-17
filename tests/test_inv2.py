@@ -24,11 +24,17 @@ def test_inv2_verdicts(verdicts):
     assert {"scx_bpf_select_cpu_dfl", "scx_bpf_select_cpu_and", "__scx_bpf_select_cpu_and"} <= by_status["N/A"]
 
 
-def test_inv2_rules_are_inv1_style():
+def test_inv2_rules_use_the_tool_rule_kinds():
     assert [(rule.id, type(rule).__name__) for rule in inv2.INV2.rules] == [
-        ("2.1", "LockAt"), ("2.2", "Structural"), ("2.3", "Structural"),
-        ("2.4", "Structural"), ("2.5", "Structural"), ("2.6", "Structural"),
+        ("2.1", "LockAt"), ("2.2", "LockAt"), ("2.3", "Structural"), ("2.4", "Structural"),
+        ("2.5", "Structural"), ("2.6", "Structural"), ("2.7", "Structural"), ("2.8", "Structural"),
+        ("2.9", "Lockdep"),
     ]
+
+
+def test_inv2_no_open_or_failed_check(verdicts):
+    for name, verdict in verdicts.items():
+        assert {c.status for c in verdict.checks} <= {"OK", "EXEMPT"}, name
 
 
 def test_inv2_destroy_evidence(verdicts):
@@ -37,8 +43,9 @@ def test_inv2_destroy_evidence(verdicts):
     assert {(c.status, c.where.split()[0]) for c in destroy.checks if c.rule == "2.1"} == {("OK", "destroy_dsq")}
     create = verdicts["scx_bpf_create_dsq"]
     assert {(c.status, c.where.split()[0]) for c in create.checks if c.rule == "2.1"} == {("EXEMPT", "init_dsq")}
-    assert any(c.rule == "2.2" and c.status == "OK" and c.where == "destroy_dsq ext.c:4677" for c in destroy.checks)
-    assert any(c.rule == "2.6" and c.status == "OK" and c.where.startswith("free_dsq_irq_workfn ")
+    one_hold = {c.what for c in destroy.checks if c.rule == "2.3" and c.status == "OK"}
+    assert len(one_hold) == 4 and any("dsq->nr == 0" in w for w in one_hold)
+    assert any(c.rule == "2.8" and c.status == "OK" and c.where.startswith("free_dsq_irq_workfn ")
                for c in destroy.checks)
 
 
@@ -49,13 +56,19 @@ def test_inv2_rules_name_their_assumptions(verdicts):
         if c.reason_id:
             assert c.status == "OK" and c.justification == inv2.ASSUMPTIONS[c.reason_id]
             used.setdefault(c.rule, set()).add(c.reason_id)
-    assert used == {"2.3": {"A4"}, "2.4": {"A2"}, "2.5": {"A1", "A2", "A4"}, "2.6": {"A3"}}
+    assert used == {"2.4": {"A4"}, "2.5": {"A2"}, "2.6": {"A1", "A2", "A4"}, "2.7": {"A4"}, "2.8": {"A3"}}
 
 
 def test_inv2_covers_enqueue_and_reenqueue(verdicts):
     insert = verdicts["scx_bpf_dsq_insert"]
+    locked = {c.what.split()[1] for c in insert.checks if c.rule == "2.2" and c.status == "OK"}
+    assert locked == {"dsq_inc_nr", "scx_dispatch_q.list", "scx_dispatch_q.priq", "scx_dispatch_q.first_task"}
+    assert any(c.rule == "2.9" and c.status == "OK" for c in insert.checks)
     assert {edge.consumer for edge in insert.consumer_edges} >= {"direct_dispatch", "flush_dispatch_buf"}
     reenqueue = verdicts["scx_bpf_dsq_reenq"]
     assert {edge.consumer for edge in reenqueue.consumer_edges} >= {
         "process_deferred_reenq_locals", "process_deferred_reenq_users",
+    }
+    assert {c.where.split()[0] for c in reenqueue.checks if c.rule == "2.6" and "re-checks" in c.what} == {
+        "reenq_user", "scx_dsq_move",
     }

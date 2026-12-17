@@ -27,6 +27,10 @@ import clang.cindex as ci
 from ..facts import binary_op, children, field_id, strip, unary_op
 from .base import INSERT_REQUESTS, Invariant, LockAt, Structural
 from .helpers import assigned_from, facts_of, structural, writers
+from .helpers import assignments as _assignments
+from .helpers import bool_core as _bool_core
+from .helpers import member as _member
+from .helpers import peel as _peel
 
 K = ci.CursorKind
 
@@ -46,28 +50,8 @@ NEW_FN = "bpf_iter_scx_dsq_new"
 
 # ------------------------------------------------------------- AST helpers
 
-def _peel(c: ci.Cursor) -> ci.Cursor:
-    """Skip parentheses, implicit and explicit casts."""
-    while True:
-        c = strip(c)
-        if c.kind == K.CSTYLE_CAST_EXPR and children(c):
-            c = children(c)[-1]
-            continue
-        return c
-
-
 def _text(c: ci.Cursor) -> str:
     return "".join(t.spelling for t in c.get_tokens())
-
-
-def _member(c: ci.Cursor) -> tuple[str | None, str]:
-    """(field, base) of `b->f`, `&b->f` or `*(volatile T *)&(b->f)` (READ/WRITE_ONCE); else (None, "")."""
-    c = _peel(c)
-    while c.kind == K.UNARY_OPERATOR and unary_op(c)[0] in ("*", "&") and children(c):
-        c = _peel(children(c)[0])
-    if c.kind == K.MEMBER_REF_EXPR and children(c):
-        return field_id(c), _text(children(c)[0])
-    return None, ""
 
 
 def _calls(c: ci.Cursor, name: str) -> list[ci.Cursor]:
@@ -76,18 +60,6 @@ def _calls(c: ci.Cursor, name: str) -> list[ci.Cursor]:
 
 def _args(call: ci.Cursor) -> list[tuple[str | None, str]]:
     return [_member(a) for a in call.get_arguments()]
-
-
-def _assignments(fn_cursor: ci.Cursor, fld: str) -> list[tuple[ci.Cursor, ci.Cursor, str]]:
-    """(assignment, rhs, base of the lhs) for every `b->fld = rhs`, also through WRITE_ONCE."""
-    out = []
-    for c in fn_cursor.walk_preorder():
-        if c.kind == K.BINARY_OPERATOR and binary_op(c) == "=" and len(children(c)) == 2:
-            lhs, rhs = children(c)
-            f, base = _member(lhs)
-            if f == fld:
-                out.append((c, _peel(rhs), base))
-    return out
 
 
 def _int(c: ci.Cursor) -> int | None:
@@ -189,24 +161,6 @@ def _skips_newer(s):
             "1.5", len(good) == 1 and len(cmp) == 1, _loc(s, LOST_FN, (good or cmp or [lost.cursor])[0]), lost_text,
         ))
     return out
-
-
-def _bool_core(c: ci.Cursor) -> tuple[ci.Cursor, bool]:
-    """Strip what does not change a truth value: parentheses, casts, __builtin_expect(x, c)
-    (likely/unlikely) and `!!`. Returns (core, negated): a single `!` sets negated."""
-    neg = False
-    while True:
-        c = _peel(c)
-        if c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.spelling == "__builtin_expect":
-            args = list(c.get_arguments())
-            if args:
-                c = args[0]
-                continue
-        if c.kind == K.UNARY_OPERATOR and unary_op(c)[0] == "!" and children(c):
-            neg = not neg
-            c = children(c)[0]
-            continue
-        return c, neg
 
 
 def _is_filter(c: ci.Cursor) -> bool:

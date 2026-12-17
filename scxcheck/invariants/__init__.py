@@ -88,19 +88,30 @@ RULE_TEXT = {
     "1.7": "Checks that dsq->seq is only written as dsq->seq + 1 and that p->scx.dsq_seq copies the "
            "incremented dsq->seq of the same queue.",
     "2.1": "Checks the DSQ lock class at writes of dsq->id. init_dsq() is exempt: it writes a fresh "
-           "allocation before the queue is published in the hash.",
-    "2.2": "Checks the order in destroy_dsq(): DSQ lock, read of dsq->nr, rhashtable_remove_fast(), "
-           "dsq->id = SCX_DSQ_INVALID, unlock, with no unlock before the write and a dsq->nr branch "
-           "that jumps past it.",
-    "2.3": "Checks that the only writers of dsq->id are init_dsq() and destroy_dsq(), and that "
-           "destroy_dsq() writes only SCX_DSQ_INVALID.",
-    "2.4": "Checks that dispatch_enqueue() reads dsq->id after taking the DSQ lock, that an "
-           "SCX_DSQ_INVALID queue is replaced by the locked find_global_dsq() queue, and that every "
-           "link of the task comes after that check.",
-    "2.5": "Checks that init_dsq() zeroes the queue, that only dsq_inc_nr() and dsq_dec_nr() write "
-           "dsq->nr, and that each of their callers also links or unlinks the task.",
-    "2.6": "Checks that destroy_dsq() marks the queue inside rcu_read_lock() and then hands it to "
-           "IRQ work, and that the IRQ work frees it with call_rcu().",
+           "allocation before the queue is published in the hash (2.7).",
+    "2.2": "Checks the DSQ lock class in dispatch_enqueue() at the dsq_inc_nr() call and at the accesses to "
+           "the queue's list, rbtree and first_task. On paths with is_local set, checks the runqueue lock class.",
+    "2.3": "On the control-flow graph of destroy_dsq(), checks that every path from taking the DSQ lock to the "
+           "SCX_DSQ_INVALID write passes the dsq->nr == 0 edge and rhashtable_remove_fast(), and no release "
+           "of the DSQ lock, also inside called functions.",
+    "2.4": "Checks that the only writers of dsq->id are init_dsq() and destroy_dsq(), and that every write "
+           "in destroy_dsq() assigns SCX_DSQ_INVALID.",
+    "2.5": "On the control-flow graph of dispatch_enqueue(), checks that the SCX_DSQ_INVALID test runs after "
+           "the DSQ lock, that every path to a link passes it unless is_local, and that the INVALID edge goes "
+           "through find_global_dsq(). Also checks that is_local is exactly dsq->id == SCX_DSQ_LOCAL and that "
+           "find_global_dsq() returns a built-in global DSQ.",
+    "2.6": "Lists every insertion of a task's node into a DSQ list or rbtree in the scheduler sources: only "
+           "dispatch_enqueue() and move_local_task_to_local_dsq(), each followed by dsq_inc_nr() on every path. "
+           "Checks that dsq->nr only changes by one in dsq_inc_nr()/dsq_dec_nr(), that every dsq_dec_nr() "
+           "follows an unlink, and that a task is removed after dropped locks only past the "
+           "nldsq_cursor_lost_task() re-check.",
+    "2.7": "Checks that no code takes the address of dsq->id or dsq->nr, that only init_dsq() memsets a DSQ "
+           "(and does so before setting it up), and that scx_bpf_create_dsq() publishes the queue in the hash "
+           "only after init_dsq().",
+    "2.8": "Checks that destroy_dsq() marks the queue inside rcu_read_lock() and puts it on the free list on "
+           "every path, that the IRQ work only calls call_rcu(), and that only the RCU callback (or "
+           "scx_bpf_create_dsq() before publication) frees a DSQ.",
+    "2.9": "Checks the lockdep assertions on the DSQ lock reached from the kfunc against the computed locksets.",
     "3.1": "Checks for the PI lock or runqueue lock class at reads of p->cpus_ptr and p->nr_cpus_allowed.",
     "3.2": "At matching affinity reads and the scx_select_cpu_dfl() call in select_cpu_from_kfunc(), "
            "checks the task-argument validation flag in select_cpu and the runqueue equality flag in rq_locked.",

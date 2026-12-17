@@ -141,47 +141,101 @@ MUTATIONS.update({
 })
 
 
-# Invariant 2: each mutation breaks one piece of the destroy / enqueue / free mechanism
+# Invariant 2: each mutation breaks one piece of the destroy / enqueue / count / free mechanism
+DESTROY_REFUSAL = '  scx_exit((sch), SCX_EXIT_ERROR, 0, "attempting to destroy in-use dsq 0x%016llx (nr=%u)", dsq->id, dsq->nr);'
 MUTATIONS.update({
     "inv2-no-count-guard": (
         "destroy_dsq no longer refuses a queue that still has tasks",
         None, " if (dsq->nr) {", " if (0) {",
-        "inv2", "scx_bpf_destroy_dsq", "2.2", None,
+        "inv2", "scx_bpf_destroy_dsq", "2.3", None,
+    ),
+    "inv2-count-guard-dead-goto": (
+        "destroy_dsq tests dsq->nr but the refusal's goto is dead code (if (0))",
+        DESTROY_REFUSAL, "", "  if (0)",
+        "inv2", "scx_bpf_destroy_dsq", "2.3", None,
     ),
     "inv2-unlock-before-invalid": (
         "destroy_dsq drops dsq->lock before writing SCX_DSQ_INVALID",
         None, " dsq->id = SCX_DSQ_INVALID;", " _raw_spin_unlock_irqrestore(&dsq->lock, flags); dsq->id = SCX_DSQ_INVALID;",
-        "inv2", "scx_bpf_destroy_dsq", "2.2", None,
+        "inv2", "scx_bpf_destroy_dsq", "2.3", None,
     ),
     "inv2-stray-id-writer": (
         "reenq_user resets dsq->id: the ID no longer stays INVALID",
         None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); dsq->id = 0;",
-        "inv2", "scx_bpf_dsq_reenq", "2.3", None,
+        "inv2", "scx_bpf_dsq_reenq", "2.4", None,
+    ),
+    "inv2-destroy-rewrites-id": (
+        "destroy_dsq writes INVALID, then a valid ID through an alias",
+        None, " dsq->id = SCX_DSQ_INVALID;", " dsq->id = SCX_DSQ_INVALID; { struct scx_dispatch_q *d = dsq; d->id = 0; }",
+        "inv2", "scx_bpf_destroy_dsq", "2.4", None,
     ),
     "inv2-no-invalid-check": (
         "dispatch_enqueue no longer checks for a destroyed queue",
         None, "if (__builtin_expect(!!(dsq->id == SCX_DSQ_INVALID), 0)) {", "if (__builtin_expect(!!(0), 0)) {",
-        "inv2", "scx_bpf_dsq_insert", "2.4", None,
+        "inv2", "scx_bpf_dsq_insert", "2.5", None,
+    ),
+    "inv2-inverted-invalid-check": (
+        "dispatch_enqueue redirects live queues and links into destroyed ones (== becomes !=)",
+        None, "if (__builtin_expect(!!(dsq->id == SCX_DSQ_INVALID), 0)) {",
+        "if (__builtin_expect(!!(dsq->id != SCX_DSQ_INVALID), 0)) {",
+        "inv2", "scx_bpf_dsq_insert", "2.5", None,
     ),
     "inv2-no-fallback": (
         "dispatch_enqueue keeps a destroyed queue instead of switching to the global DSQ",
         None, "   dsq = find_global_dsq(sch, task_cpu(p));", "   (void)dsq;",
-        "inv2", "scx_bpf_dsq_insert", "2.4", None,
+        "inv2", "scx_bpf_dsq_insert", "2.5", None,
     ),
-    "inv2-no-zero-init": (
-        "init_dsq no longer zeroes the new queue, so nr does not start at 0",
-        None, "memset(dsq, 0, sizeof(*dsq));", "(void)dsq;",
-        "inv2", "scx_bpf_create_dsq", "2.5", None,
+    "inv2-invalid-counts-as-local": (
+        "is_local also holds for an INVALID queue, which then skips the lock and the test",
+        None, " bool is_local = dsq->id == SCX_DSQ_LOCAL;",
+        " bool is_local = dsq->id == SCX_DSQ_LOCAL || dsq->id == SCX_DSQ_INVALID;",
+        "inv2", "scx_bpf_dsq_insert", "2.5", None,
+    ),
+    "inv2-uncounted-enqueue": (
+        "dispatch_enqueue links the task without dsq_inc_nr(): nr == 0 with a linked task",
+        None, " dsq_inc_nr(dsq, p, enq_flags);", " (void)enq_flags;",
+        "inv2", "scx_bpf_dsq_insert", "2.6", None,
+    ),
+    "inv2-stray-link": (
+        "reenq_user links a task into the DSQ outside dispatch_enqueue, uncounted",
+        None, "  dispatch_dequeue_locked(p, dsq);",
+        "  dispatch_dequeue_locked(p, dsq); list_add_tail(&p->scx.dsq_list.node, &dsq->list);",
+        "inv2", "scx_bpf_dsq_reenq", "2.6", None,
     ),
     "inv2-stray-count-writer": (
         "reenq_user writes dsq->nr outside dsq_inc_nr / dsq_dec_nr",
         None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); dsq->nr = 0;",
-        "inv2", "scx_bpf_dsq_reenq", "2.5", None,
+        "inv2", "scx_bpf_dsq_reenq", "2.6", None,
+    ),
+    "inv2-no-lost-recheck": (
+        "reenq_user removes a task it may have lost while switching locks",
+        "if (nldsq_cursor_lost_task(&cursor, task_rq, dsq, p))", None, "    (void)0;",
+        "inv2", "scx_bpf_dsq_reenq", "2.6", None,
+    ),
+    "inv2-id-written-through-pointer": (
+        "reenq_user resets dsq->id through a pointer to the field",
+        None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); { u64 *idp = &dsq->id; *idp = 0; }",
+        "inv2", "scx_bpf_dsq_reenq", "2.7", None,
+    ),
+    "inv2-stray-memset": (
+        "reenq_user overwrites the whole DSQ with memset",
+        None, "  dispatch_dequeue_locked(p, dsq);", "  dispatch_dequeue_locked(p, dsq); memset(dsq, 0, sizeof(*dsq));",
+        "inv2", "scx_bpf_dsq_reenq", "2.7", None,
+    ),
+    "inv2-no-zero-init": (
+        "init_dsq no longer zeroes the new queue, so nr does not start at 0",
+        None, "memset(dsq, 0, sizeof(*dsq));", "(void)dsq;",
+        "inv2", "scx_bpf_create_dsq", "2.7", None,
     ),
     "inv2-free-without-rcu": (
         "the free IRQ work frees the queue directly instead of after an RCU grace period",
         None, "call_rcu(&dsq->rcu, free_dsq_rcufn);", "free_dsq_rcufn(&dsq->rcu);",
-        "inv2", "scx_bpf_destroy_dsq", "2.6", None,
+        "inv2", "scx_bpf_destroy_dsq", "2.8", None,
+    ),
+    "inv2-kfree-before-grace-period": (
+        "the free IRQ work kfree()s the queue before handing it to call_rcu",
+        None, "  call_rcu(&dsq->rcu, free_dsq_rcufn);", "  { kfree(dsq); call_rcu(&dsq->rcu, free_dsq_rcufn); }",
+        "inv2", "scx_bpf_destroy_dsq", "2.8", None,
     ),
 })
 
@@ -203,6 +257,38 @@ def test_mutations_preserve_lines(original):
     n = original.count("\n")
     for mid, (_, anchor, old, new, *_rest) in MUTATIONS.items():
         assert mutate(original, anchor, old, new).count("\n") == n, mid
+
+
+def test_inv2_helper_that_relocks_breaks_the_hold(original, tmp_path):
+    """destroy_dsq calls a helper that drops and retakes dsq->lock before writing SCX_DSQ_INVALID:
+    the lock is held at the write (2.1 passes) but it is not one hold (2.3)."""
+    s = mutated_session(tmp_path, [
+        (None, "static void destroy_dsq(struct scx_sched *sch, u64 dsq_id)",
+         "static void mut_relock(struct scx_dispatch_q *d, unsigned long f) { _raw_spin_unlock_irqrestore(&d->lock, f); "
+         "f = _raw_spin_lock_irqsave(&d->lock); } static void destroy_dsq(struct scx_sched *sch, u64 dsq_id)"),
+        (None, " dsq->id = SCX_DSQ_INVALID;", " mut_relock(dsq, flags); dsq->id = SCX_DSQ_INVALID;"),
+    ], original)
+    inv2 = {i.id: i for i in all_invariants(s)}["inv2"]
+    v = Engine(s).check(inv2, "scx_bpf_destroy_dsq")
+    assert v.static_status == "VIOLATED"
+    assert any(c.rule == "2.3" and c.status == "FAIL" for c in v.checks)
+    assert not any(c.rule == "2.1" and c.status == "FAIL" for c in v.checks)
+
+
+def test_inv2_check_before_lock_is_not_a_proof(original, tmp_path):
+    """The INVALID test moved before dsq->lock: the checker cannot recognise the test any more and
+    must not say HOLDS."""
+    lock = "  _raw_spin_lock_nested(&dsq->lock, (enq_flags & SCX_ENQ_NESTED) ? 1 : 0);"
+    test = "if (__builtin_expect(!!(dsq->id == SCX_DSQ_INVALID), 0)) {"
+    s = mutated_session(tmp_path, [
+        (None, lock, "  ;"),
+        (None, test, "if (__builtin_expect(!!(dsq->id == SCX_DSQ_INVALID), 0) || (_raw_spin_lock(&dsq->lock), 0)) {"
+                     " _raw_spin_lock(&dsq->lock);"),
+    ], original)
+    inv2 = {i.id: i for i in all_invariants(s)}["inv2"]
+    v = Engine(s).check(inv2, "scx_bpf_dsq_insert")
+    assert v.static_status in {"VIOLATED", "INCOMPLETE"}
+    assert any(c.rule == "2.5" and c.status in {"FAIL", "INCOMPLETE"} for c in v.checks)
 
 
 def test_j31_upstream_fix_resolves_violation(original, tmp_path):
