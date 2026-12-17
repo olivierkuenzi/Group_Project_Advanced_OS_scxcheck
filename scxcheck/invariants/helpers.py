@@ -84,32 +84,38 @@ def incomplete_when_missing(rule_id: str, check):
 
 # ------------------------------------------------------------------ expressions
 
-def peel(c: ci.Cursor) -> ci.Cursor:
-    """Skip parentheses, implicit and explicit casts."""
+def _narrows(cast: ci.Cursor) -> bool:
+    inner = children(cast)[-1]
+    return 0 < cast.type.get_size() < inner.type.get_size()
+
+
+def peel(c: ci.Cursor, keep_narrowing: bool = False) -> ci.Cursor:
+    """Skip parentheses, implicit and explicit casts (but not a narrowing cast such as
+    (u8)x if keep_narrowing: it changes the value)."""
     while True:
         c = strip(c)
-        if c.kind == K.CSTYLE_CAST_EXPR and children(c):
+        if c.kind == K.CSTYLE_CAST_EXPR and children(c) and not (keep_narrowing and _narrows(c)):
             c = children(c)[-1]
             continue
         return c
 
 
-def member(c: ci.Cursor) -> tuple[str | None, str]:
+def member(c: ci.Cursor, keep_narrowing: bool = False) -> tuple[str | None, str]:
     """(field, base) of `b->f`, `&b->f` or `*(volatile T *)&(b->f)` (READ/WRITE_ONCE); else (None, "")."""
-    c = peel(c)
+    c = peel(c, keep_narrowing)
     while c.kind == K.UNARY_OPERATOR and unary_op(c)[0] in ("*", "&") and children(c):
-        c = peel(children(c)[0])
+        c = peel(children(c)[0], keep_narrowing)
     if c.kind == K.MEMBER_REF_EXPR and children(c):
         return field_id(c), "".join(t.spelling for t in children(c)[0].get_tokens())
     return None, ""
 
 
-def bool_core(c: ci.Cursor) -> tuple[ci.Cursor, bool]:
+def bool_core(c: ci.Cursor, keep_narrowing: bool = False) -> tuple[ci.Cursor, bool]:
     """Strip what does not change a truth value: parentheses, casts, __builtin_expect(x, c)
     (likely/unlikely) and `!!`. Returns (core, negated): a single `!` sets negated."""
     neg = False
     while True:
-        c = peel(c)
+        c = peel(c, keep_narrowing)
         if c.kind == K.CALL_EXPR and c.referenced is not None and c.referenced.spelling == "__builtin_expect":
             args = list(c.get_arguments())
             if args:
@@ -120,6 +126,23 @@ def bool_core(c: ci.Cursor) -> tuple[ci.Cursor, bool]:
             c = children(c)[0]
             continue
         return c, neg
+
+
+MIRROR = {"<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!="}
+
+
+def comparison(core: ci.Cursor, left, right) -> str | None:
+    """The operator of `a OP b` with left(a) and right(b), also written `b OP' a`
+    (normalised: `0 < x` is returned as `x > 0`)."""
+    if core.kind != K.BINARY_OPERATOR or len(children(core)) != 2:
+        return None
+    a, b = children(core)
+    op = binary_op(core)
+    if left(a) and right(b):
+        return op
+    if left(b) and right(a):
+        return MIRROR.get(op)
+    return None
 
 
 def assignments(fn_cursor: ci.Cursor, fld: str) -> list[tuple[ci.Cursor, ci.Cursor, str]]:
@@ -134,9 +157,30 @@ def assignments(fn_cursor: ci.Cursor, fld: str) -> list[tuple[ci.Cursor, ci.Curs
     return out
 
 
+def variable_writes(fn_cursor: ci.Cursor, name: str) -> list[ci.Cursor]:
+    """Every assignment (`=`, `|=`, ...) or ++/-- to the local variable or parameter `name`."""
+    out = []
+    for c in fn_cursor.walk_preorder():
+        kids = children(c)
+        if c.kind in (K.BINARY_OPERATOR, K.COMPOUND_ASSIGNMENT_OPERATOR) and len(kids) == 2 \
+                and binary_op(c).endswith("=") and binary_op(c) not in ("==", "!=", "<=", ">="):
+            target = peel(kids[0])
+        elif c.kind == K.UNARY_OPERATOR and unary_op(c)[0] in ("++", "--") and kids:
+            target = peel(kids[0])
+        else:
+            continue
+        if target.kind == K.DECL_REF_EXPR and target.spelling == name:
+            out.append(c)
+    return out
+
+
 def fields_in(c: ci.Cursor) -> set[str]:
     """Every field named by a member access inside c."""
     return {field_id(x) for x in c.walk_preorder() if x.kind == K.MEMBER_REF_EXPR}
+
+
+def args(c: ci.Cursor | None) -> list[ci.Cursor]:
+    return list(c.get_arguments()) if c is not None and c.kind == K.CALL_EXPR else []
 
 
 def unlocks(session, fn: str, lock: str) -> bool:
@@ -150,11 +194,16 @@ def unlocks(session, fn: str, lock: str) -> bool:
 
 # ------------------------------------------------------------------ control flow
 
+INF = float("inf")
+
+
 class Paths:
     """Path questions on one function's control-flow graph (cfg.py).
 
-    Nodes are found from facts (by their offset), so a rule names the events it
-    cares about the same way LockAt does: a lock, a call, a write of a field.
+    A *point* is a fact (a lock, a call, a write ... at its place in the code), a
+    cursor, or the function's entry or exit. Several points can sit in one CFG
+    statement (a condition, or `a(), b();`): there they are ordered by their
+    position in the statement, which runs straight through.
     """
 
     def __init__(self, session, name: str):
@@ -162,52 +211,77 @@ class Paths:
         self.fn = function(session, name)
         self.cfg = CFG(self.fn.cursor)
         self.facts = session.facts.facts(self.fn)
+        self.entry = (self.cfg.entry, -INF)
+        self.exit = (self.cfg.exit, INF)
 
-    def node(self, fact) -> Node:
-        return self.cfg.owner(fact.offset)
+    def point(self, x) -> tuple[Node, float]:
+        if isinstance(x, tuple):
+            return x
+        if isinstance(x, Node):  # a condition node: the point where the test runs
+            return x, x.start
+        offset = x.offset if hasattr(x, "offset") else x.extent.start.offset
+        node = self.cfg.owner(offset)
+        if node is None:
+            raise Missing(f"{self.name}: no statement contains offset {offset}")
+        return node, offset
 
-    def nodes(self, kind: str, target: str | None = None, text: str = "") -> list[Node]:
-        out = []
-        for x in self.facts:
-            if x.kind == kind and (target is None or x.target == target) and text in x.text:
-                n = self.node(x)
-                if n is not None and n not in out:
-                    out.append(n)
-        return out
+    def find(self, kind: str, target: str | None = None, text: str = "") -> list:
+        """The facts of this kind and target (whose text contains `text`), in source order."""
+        return [x for x in self.facts if x.kind == kind and (target is None or x.target == target) and text in x.text]
 
-    def where(self, node: Node | None) -> str:
-        if node is None or node.cursor is None:
+    def where(self, x=None) -> str:
+        if x is None:
             return f"{self.name} {self.fn.loc.short}"
-        return f"{self.name} {self.fn.tu.cursor_loc(node.cursor).short}"
+        if hasattr(x, "loc"):
+            return f"{self.name} {x.loc.short}"
+        cursor = x.cursor if isinstance(x, Node) else x
+        if cursor is None:
+            return f"{self.name} {self.fn.loc.short}"
+        return f"{self.name} {self.fn.tu.cursor_loc(cursor).short}"
 
-    def reaches(self, src: Node, dst: Node, avoid_nodes=(), avoid_edges=()) -> bool:
-        """Is there a path from the end of src to dst that enters no node of avoid_nodes
-        and takes no edge (node, label) of avoid_edges?"""
-        blocked = {n.id for n in avoid_nodes}
-        cut = {(n.id, label) for n, label in avoid_edges}
-        seen, work = set(), deque([src])
+    def reaches(self, src, dst, avoid=(), cut=()) -> bool:
+        """Is there a path from point src to point dst that passes no point of `avoid`
+        and takes no edge (condition node, label) of `cut`?"""
+        (sn, so), (dn, do) = self.point(src), self.point(dst)
+        stops = [self.point(a) for a in avoid]
+        cut_ids = {(n.id, label) for n, label in cut}
+
+        def stopped(node, lo, hi):
+            return any(n is node and lo < o < hi for n, o in stops)
+
+        if sn is dn and so < do:
+            return not stopped(sn, so, do)  # straight through the statement
+        if stopped(sn, so, INF):
+            return False
+        seen, work = set(), deque([sn])
         while work:
             n = work.popleft()
             for d, label in n.succ:
-                if (n.id, label) in cut or d.id in blocked or d.id in seen:
+                if (n.id, label) in cut_ids or d.id in seen:
                     continue
-                if d is dst:
-                    return True
                 seen.add(d.id)
-                work.append(d)
+                if d is dn and not stopped(d, -INF, do):
+                    return True
+                if not stopped(d, -INF, INF):
+                    work.append(d)
         return False
+
+    def always_through(self, src, dst, via, cut=()) -> bool:
+        """dst is reachable from src, and every such path passes a point of `via`."""
+        return bool(via) and self.reaches(src, dst, cut=cut) and not self.reaches(src, dst, avoid=via, cut=cut)
 
     def conds(self, test) -> list[tuple[Node, str, str]]:
         """(node, edge where test holds, other edge) for each if/loop condition that `test` recognizes.
 
         test(core) returns True when the core expression being true means the
         property holds, False when it means the opposite, None if it is not a
-        condition about the property. A `!` around the core flips the edges."""
+        condition about the property. A `!` around the core flips the edges.
+        Narrowing casts are kept: `(u8)x` is not `x`."""
         out = []
         for n in self.cfg.nodes:
             if n.kind != "cond" or n.cursor is None:
                 continue
-            core, neg = bool_core(n.cursor)
+            core, neg = bool_core(n.cursor, keep_narrowing=True)
             sense = test(core)
             if sense is None:
                 continue

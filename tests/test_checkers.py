@@ -10,7 +10,7 @@ from scxcheck import dataflow, invariants, session
 from scxcheck.cli import main
 from scxcheck.contexts import ALL
 from scxcheck.dataflow import Anomaly
-from scxcheck.invariants.base import Analysis, Check, Invariant, LockAt, Lockdep, Structural, static_verdict_of
+from scxcheck.invariants.base import Analysis, Check, FlagAt, Invariant, LockAt, Lockdep, Structural, static_verdict_of
 from scxcheck.invariants.engine import Engine
 from scxcheck.program import Program
 from scxcheck.session import Session
@@ -271,3 +271,60 @@ def test_inv3_tightened_rules_hold_on_dfl(inv3_verdicts):
     assert {"3.1", "3.2", "3.3", "3.5", "3.6", "3.7"} <= ok_rules
     assert not [c for c in v.checks if c.status == "FAIL"]
     assert len([c for c in v.checks if c.rule == "3.7" and c.status == "OK"]) == 6
+
+
+# ------------------------------------------------- ordering marks (watches) ---
+
+# In enqueue() of the deferred fixture: the lockdep assertion, then dsq.lock, then the write of dsq.nr.
+ASSERTED = dataflow.Watch("asserted", "enqueue", lambda f: f.kind == "assert_held")
+RESET = dataflow.Watch("asserted_since_lock", "enqueue", lambda f: f.kind == "assert_held", reset="dsq.lock")
+
+
+def _flag_rule(*keys):
+    return FlagAt("t", "nr is written after the marks", kinds=("write",), fields=frozenset({"dsq.nr"}),
+                  fns=frozenset({"enqueue"}), require={"*": keys})
+
+
+def _deferred_session():
+    s = Session()
+    s.program = Program(FIXTURES, ("deferred.c",))
+    s.contexts_of = lambda _: {"unlocked": []}
+    return s
+
+
+def test_flag_rule_requires_every_mark_in_every_context():
+    s = _deferred_session()
+    engine = Engine(s)
+    inv = Invariant("test", "Test invariant", "Watches", frozenset({("write", "dsq.nr")}),
+                    [_flag_rule(ASSERTED.key)], watches=(ASSERTED, RESET))
+    held = [c for c in engine.check(inv, "kf_insert").checks if c.rule == "t"]
+    assert held and all(c.status == "OK" and dict(c.flags) == {ASSERTED.key: 1} for c in held)
+    # the second mark was cleared by taking dsq.lock after the assertion
+    both = [c for c in engine.check(replace(inv, rules=[_flag_rule(ASSERTED.key, RESET.key)]), "kf_insert").checks
+            if c.rule == "t"]
+    assert both and all(c.status == "FAIL" and dict(c.flags) == {ASSERTED.key: 1, RESET.key: 0} for c in both)
+    assert all(c.requirements == (ASSERTED.key, RESET.key) for c in both)
+
+
+def test_runs_are_cached_per_set_of_watches():
+    s = _deferred_session()
+    runs = []
+    run = s.locksets.run
+
+    def counted(root, contexts, watches=()):
+        runs.append((root, tuple(w.name for w in watches)))
+        return run(root, contexts, watches)
+
+    s.locksets.run = counted
+    engine = Engine(s)
+    plain = Invariant("test", "Test invariant", "Watches", frozenset({("write", "dsq.nr")}), [RULE])
+    watched = replace(plain, rules=[_flag_rule(ASSERTED.key)], watches=(ASSERTED,))
+    engine.check(plain, "kf_insert")
+    engine.check(watched, "kf_insert")
+    first = list(runs)
+    assert {r for r in first if r[1]} == {("kf_insert", ("asserted",)), ("consume", ("asserted",))}
+    engine.check(plain, "kf_insert")
+    engine.check(watched, "kf_insert")
+    assert runs == first  # the second checks reuse the runs of the same watches
+    marks = [c for c in engine.check(plain, "kf_insert").checks if any(k.startswith("$mark:") for k, _ in c.flags)]
+    assert not marks  # an invariant without watches never sees another invariant's marks

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import clang.cindex as ci
 
-from ..facts import binary_op, children, field_id, strip, unary_op
+from ..facts import binary_op, children
 from .base import INSERT_REQUESTS, Invariant, LockAt, Structural
 from .helpers import assigned_from, facts_of, structural, writers
 from .helpers import assignments as _assignments
