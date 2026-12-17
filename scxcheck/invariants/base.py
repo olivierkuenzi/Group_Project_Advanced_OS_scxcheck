@@ -8,7 +8,9 @@ LockAt      at every matching fact (e.g. every write of scx_dispatch_q.id), at
             context.
 FlagAt      at every matching fact, in the listed contexts, a path fact holds
             (e.g. "the task-identity check returned true"): a flag of the
-            dataflow, such as $ret:scx_kf_arg_task_ok or $eq:locked_rq.
+            dataflow, such as $ret:scx_kf_arg_task_ok or $eq:locked_rq, or an
+            ordering mark $mark:<name> of one of the invariant's watches
+            ("event A happened since the lock was last taken").
 Lockdep     every lockdep assertion that names `lock`, reached from the kfunc,
             is satisfied (the self-check of 06-dataflow, restricted).
 Structural  a fact about the code that is not a lockset (e.g. "the iterator
@@ -178,21 +180,24 @@ class FlagAt(Rule):
     kinds: tuple[str, ...] = ("read",)
     fields: frozenset[str] | None = None
     fns: frozenset[str] | None = None
-    require: dict[str, str] = field(default_factory=dict)  # context -> flag that must be 1
+    # context -> flag that must be 1, or a tuple of flags that must all be 1
+    # ("*": every context without its own entry)
+    require: dict[str, str | tuple[str, ...]] = field(default_factory=dict)
     meaning: dict[str, str] = field(default_factory=dict)  # flag -> human text
 
     def evaluate(self, an):
         out = []
         for fn, idx, f, states in _sites(an, self.kinds, self.fields, self.fns):
             for ctx, h, fl in sorted(states, key=repr):
-                key = self.require.get(ctx)
-                if key is None:
+                keys = self.require.get(ctx, self.require.get("*"))
+                if keys is None:
                     continue
-                value = dict(fl).get(key)
+                keys = (keys,) if isinstance(keys, str) else tuple(keys)
+                values = dict(fl)
                 out.append(self._check(
-                    an, fn, idx, f, ctx, h, value == 1,
-                    f"{f.kind} {f.target} after {self.meaning.get(key, key)}",
-                    requirements=(key,), flags=((key, value),),
+                    an, fn, idx, f, ctx, h, all(values.get(k) == 1 for k in keys),
+                    f"{f.kind} {f.target} after " + " and ".join(self.meaning.get(k, k) for k in keys),
+                    requirements=keys, flags=tuple((k, values.get(k)) for k in keys),
                 ))
         return out
 
@@ -297,6 +302,9 @@ class Invariant:
     assumptions: dict[str, str] = field(default_factory=dict)
     # Show structural evidence in each kfunc whose call graph reaches its site.
     per_kfunc_structural: bool = False
+    # Ordering marks the lockset analysis tracks for this invariant: each Watch adds
+    # the path flag $mark:<name>, which FlagAt rules can require.
+    watches: tuple = ()
 
 
 @dataclass
